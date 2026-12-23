@@ -1,0 +1,212 @@
+# Companion setup and diagnostics
+
+An original articulated 3D glider in a live camera view. It watches nearby motion, chooses when to play or rest, and tries to land on a visible shoulder or a clear, desk-like surface. An independent capture lab provides repeatable tests of frame timing and geometry.
+
+## Run on Windows
+
+After [preparing the environment](#reproduce-the-environment), run the following from the repository root.
+
+```powershell
+..\.venv\Scripts\python.exe -B -m diagnostics.workbench --open
+```
+
+Open [Live view](http://127.0.0.1:8765/) while the process is running. Use the power icon to end the server or press Ctrl+C in the launch window. Stop any direct browser cameras in other tabs separately. Closing a preview tab stops its camera session and leaves the server available. To use another loopback port, add `--port 8766`.
+
+## Meet the glider
+
+- Start on the island. Move the pointer to direct its gaze or click a point to send it flying. Try **Come here**, **Spin** and **Fly**. Choose **Land** to return. In the camera view **Auto** allows the controller to look for a landing spot.
+- Choose **Inspect** and drag horizontally to examine the body and folding wings. **Done** returns to normal scale. The corner icon enters fullscreen.
+- Press **Start camera** and grant video access for this site. Stop other previews first. The default path requests video only through the browser. If it fails, use the arrow beside Start, select **Windows capture**, then explicitly start that source. It uses Python device 0 and the native driver path below. The app never switches from a rejected browser permission to a native device automatically.
+- A visible raised wrist can attract attention. Bring a hand near the glider to prompt a dodge. A stable, unobstructed shoulder can attract a landing. A tight crop, occlusion or outdated result keeps it airborne. The pose and person mask are approximate. Hair, clothing and overlapping limbs can still produce false support.
+- **Stop camera**, switching tabs or leaving the page releases this preview. The first frame after a new start resets tracking. Both camera paths send reduced raw images and occasional composites to this computer’s loopback server for analysis. Full-resolution browser video stays in the page. The Windows preview travels from Python to the page over loopback. No microphone, recording or remote model is used.
+
+### Room and personality
+
+- **Automatic** looks for a stable shoulder first and can use a visible tabletop. Choose **Surface only** to test an unobstructed surface in the lower part of the frame. Brighter areas in the small map are relatively closer. An amber rectangle is under consideration. A green rectangle means the controller can attempt a landing. The glider may still take its own trips. **Fly** disables landing.
+- Pass an open hand in front of the glider. The tracker masks individual fingers and the palm. A wrist close to the character can also trigger a dodge. Very fast motion, crossed fingers, covered hands and distant overlaps can be ambiguous.
+- Observe the visible mood, focus, energy, curiosity, trust and favorite. Repeated interactions change the weights of future decisions. **Remember interactions** is off initially. It saves the last 24 deliberate requests as event codes, bounded counts, learned affinities, preferences and interaction trust in local browser storage. It is specific to the current browser and origin. Camera-derived changes to mood or trust stay transient. Older six-value records are ignored and cleared on save or reset. Clear the checkbox to erase the saved copy. **Reset** also resets the active character. There is no saved video, transcript or identity.
+- The scene label shows a tentative interpretation and sometimes an action to consider. A separate local controller can ignore a proposal, become accustomed to repeated cues, respond to motion or rest. Qwen assesses the setting, focus, next action and possible contact errors. [Camera privacy and local inference](PRIVACY.md) explains the data flow. There is no open conversation or instruction following in this version.
+
+### Reading live diagnostics
+
+Render fps measures drawing. Pose ms estimates sampling-to-result time, Hz measures submission rate, and Room ms measures a single depth request including transport. They exclude sensor latency. **Tracker ready** means the pose graph ran a warmup. **Pose offline** leaves flight and other independent features available. A first model load can take longer. Slow frames defer scene interpretation and reduce depth and hand frequency. Restart the preview if a first load stalls.
+
+The desk detector fits a finite receding patch in relative inverse depth. A smooth floor can resemble a tabletop, and textured surfaces can be rejected. Its score measures geometry. It cannot verify load-bearing capacity, physical units or a particular object. At a shoulder, contour fitting and a short-lived texture check can still slide on clothing. The compositor applies approximate lighting, local grain, motion blur and shadow receivers to the virtual layer. Uncertain pixels can be misordered, especially away from a landing site. The live view does not provide voice or video-call output.
+
+## Capture lab
+
+Open [Capture lab](http://127.0.0.1:8765/lab) to inspect raw input or replay test scenes. **Live companion** returns to the glider.
+
+### Inspect a generated frame
+
+1. Choose **Ball bounce**. Pause shortly before the first impact. Step between frames 13 and 14 and watch the impact count. Each step is 1/30 s. Changing speed changes playback only.
+2. Click a point on the platform. Compare **Color** and **Depth**. The readout gives the original RGB triplet and axial distance before preview compression. The background and decorative lip have no depth. The false-color scale stays fixed between 1.8 and 4.0 m.
+3. Choose **Remove platform**. At frame 60 the surface disappears. At 61 the ball is falling. **Roll off edge** crosses the platform boundary between frames 67 and 68. In both tests negative height means the ball's base is below the former support level.
+4. Choose **Timing chart** to compare the visible digits with the Frame ID. Its moving bar is tied to that same index.
+
+| Key | Action |
+| --- | --- |
+| Space | Pause or resume |
+| Left or right | Step backward or forward |
+| R | Return to frame zero |
+| D | Switch between color and depth |
+| F | Enter or exit fullscreen |
+| Escape | Clear a pixel sample or leave fullscreen |
+
+The keyboard button shows the controls. Focus on a slider or selection field gives that field priority.
+
+### Inspect in 3D
+
+**Open in Rerun** opens the complete selected test loop in another tab. The viewer has its own playhead. Select the **frame** timeline to match an exact ID or **simulation** for elapsed seconds. Drag in **Visible samples** to orbit and scroll to zoom. The two image panes retain the source viewpoint.
+
+The local [exporter](diagnostics/inspection.py) samples the same motion at 320 × 180 and back-projects every second pixel in each direction when depth is positive. A hole behind the ball represents missing evidence. The pale outline and orange center are reference geometry. The viewer has its own depth palette. Traces contain only generated samples. Regenerate them after changing motion, projection, palettes or geometry. If the optional files are absent the control is hidden.
+
+### Inspect the raw webcam
+
+Select **Webcam**, choose a device index (usually 0), then press **Start camera**. OpenCV tries DirectShow. On an early failure or a first-frame delay of 3.5 seconds, an active preview can retry with Media Foundation under the same ten-second opening deadline. These backends may assign the same index to different devices. No driver switch occurs after publishing a frame. The request is 1280 × 720 at 30 fps. Read the returned size and observed rate from the inspector. If opening fails, check Windows desktop camera access, close other camera applications or try another device number.
+
+**Stop camera**, switching inputs, hiding the tab or closing the page clears the preview and requests release. After five seconds without a poll the server revokes the lease independently. Driver shutdown has a bounded grace period. Only one tab owns native capture. A second tab cannot consume that stream through the normal controls. There is no automatic reconnect, microphone capture, rolling buffer, upload or camera export.
+
+The development server binds only to 127.0.0.1 and expects an exact local origin and a launch-specific capability on control requests. It trusts processes on this computer. Keep it local. Browser previews are JPEG quality 92, unmirrored. Use the raw arrays in Python for numerical tests.
+
+### Reading lab measurements
+
+| Value | Definition |
+| --- | --- |
+| Frame ID | Camera read index since opening, or repeatable fixture index 0–119. Hover for the stream generation. |
+| Simulation time | Exact sample time from the fixture index, independent of wall time. |
+| Since first arrival | Time since the first successful camera read. Hover for the monotonic reading in nanoseconds. Sensor exposure time is unknown. |
+| Capture rate | Rate over up to 30 observed read intervals. Driver-internal losses cannot be counted here. |
+| Preview rate | Completed canvas draws over up to 30 intervals. Display scanout is excluded. |
+| Preview skips | IDs bypassed by a slow consumer or missed playback ticks. Deliberate seeks do not count. |
+| Age at fetch | Interval from a successful read to retrieval by the preview handler. |
+| Request to draw | Browser request through JPEG decoding and canvas drawing. Hover for server preparation time. Neither measure gives sensor-to-screen latency. |
+
+## Reproduce the environment
+
+Windows x64, CPython 3.12.10. For a clean checkout with no existing environment, run these commands from this directory. The depth requirements include the base capture environment and the CPU runtime shared by both neural models. Asset preparation adds the live view. Use Node 24 for the JavaScript tests.
+
+```powershell
+py -3.12 -m venv ..\.venv
+..\.venv\Scripts\python.exe -I -m pip install --only-binary=:all: --require-hashes -r requirements-depth-win-py312.txt
+..\.venv\Scripts\python.exe -B -m diagnostics.assets
+..\.venv\Scripts\python.exe -B -m diagnostics.depth_setup
+..\.venv\Scripts\python.exe -B -m diagnostics.mind_setup
+..\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
+node --test tests/*.test.mjs
+```
+
+[Asset preparation](diagnostics/assets.py) verifies the Three.js 0.180.0 and MediaPipe Tasks Vision 1.5.0 archives plus the Lite pose and hand landmark tasks. Run with `--offline` to use cached sources only. Keep the MIT and Apache license texts in the environment. Use a recent browser with WebGL 2, WebAssembly, OffscreenCanvas and video frame callbacks.
+
+[Depth setup](diagnostics/depth_setup.py) retrieves the pinned [Depth Anything V2 Small conversion](https://huggingface.co/onnx-community/depth-anything-v2-small). [Interpreter setup](diagnostics/mind_setup.py) retrieves three quantized [SmolVLM-256M-Instruct](https://huggingface.co/HuggingFaceTB/SmolVLM-256M-Instruct) graphs. Both weight sets are Apache-2.0. Use `--verify-only` with each setup command for an offline integrity check. Keep upstream notices and license terms with any permitted redistribution. Setup requires internet access on an empty cache. Startup and inference are offline. Neither weights nor browser libraries belong in source control.
+
+### Optional local GPU review
+
+From the repository root, run `..\.venv\Scripts\python.exe -B -m diagnostics.gpu_setup` once on Windows x64 with an NVIDIA CUDA-compatible driver. Stop the app before replacing runtime files. Use `--verify-only` to check the cached archives and weights without extraction. [The manifest](diagnostics/gpu_setup.py) pins the [llama.cpp b13502 Windows CUDA 12.4 release](https://github.com/ggml-org/llama.cpp/releases/tag/b13502) and [Qwen3-VL-4B-Instruct GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF) Q4_K_M plus its Q8_0 projector. Preserve the upstream llama.cpp MIT, Qwen Apache-2.0, bundled notices and NVIDIA runtime terms. These machine-local artifacts are excluded from the application.
+
+When camera mode starts, Qwen loads on demand. The Room panel shows the active model. A failed GPU request selects local SmolVLM for the session. Empty or ambiguous areas stay eligible for flight. A surface must pass geometric checks regardless of its label. The current contact estimator favors visible, relatively planar regions. It cannot model the compliance of bedding.
+
+### Browser verification
+
+For browser integration testing run `..\.venv\Scripts\python.exe -B -m tests.browser_fixture` and open http://127.0.0.1:18768/. It injects a generated stream and an alternate chart driver. Add `--public-sample` to load public MediaPipe test photographs into memory and alternate a moving portrait with a blank interval. At the test server only, append `?hands` to see the hand sample or `?desk` to use a generated table. Do not use that option for offline tests. Use `?gap` for a deliberate 30% vertical render error during a generated landing. The projection check should immediately correct the feet. The main server exposes no fixture photo endpoint.
+
+For optional spatial inspection, use the additional [locked dependencies](requirements-rerun-win-py312.txt). The preparation command checks the SDK's bundled web assets, generates three local traces and reads back every dynamic frame ID. It writes to the environment's `companion-viewer` folder. No hosted viewer or CLI is required.
+
+```powershell
+..\.venv\Scripts\python.exe -I -m pip install --only-binary=:all: --require-hashes -r requirements-rerun-win-py312.txt
+..\.venv\Scripts\python.exe -I -m pip check
+..\.venv\Scripts\python.exe -B -m diagnostics.inspection
+```
+
+## Code map
+
+- [Portrait input](diagnostics/web/portrait.js) and [pose worker](diagnostics/web/vision-worker.js) feed a [support fitter](diagnostics/web/support.js). [Attention](diagnostics/web/mind.js) initiates actions. [Flight](diagnostics/web/flight.js) handles approach, release and steering. [Rig](diagnostics/web/glider.js) and [scene](diagnostics/web/habitat.js) render one three-dimensional pose per draw.
+
+- [Local processing](diagnostics/web/senses.js) schedules [relative depth](companion/room.py), [scene interpretation](companion/interpreter.py) and [hand landmarks](diagnostics/web/hand-worker.js). [Foreground masks](diagnostics/web/room.js) combine near-object evidence and [finger geometry](diagnostics/web/hands.js). [Camera matching](diagnostics/web/optics.js) estimates the properties of the raw stream.
+- [Frame](companion/frames.py) carries a read-only RGB array, generation, index, timestamp and clock type. [Capture](companion/capture.py) owns a single latest-frame slot and an isolated driver process.
+- [Motion](diagnostics/motion.py) resolves free fall and impacts analytically. Tangential braking is prescribed after bounces. Edge release occurs at the center crossing. It does not model rim impacts or frictional spin.
+- [Studio](diagnostics/studio.py) intersects pinhole rays with a sphere and a finite plane. Shadow softness and the sky are illustration choices. [Workbench](diagnostics/workbench.py) exposes the inputs to the [browser](diagnostics/web/index.html) without importing the Rerun SDK.
+- [Tests](tests/test_capture.py) inject substitutes for all camera checks. [HTTP checks](tests/test_workbench.py) run on private ephemeral loopback ports.
+
+## Earlier six-frame diagnostic
+
+Run `..\.venv\Scripts\python.exe -B -m diagnostics.replay contact.png` with a new output name if needed.
+
+The six panels show a level support, a rotated support, a near occluder, the same occluder farther away, removal of the support and a late result from a previous camera view. The last two display the same free-space pose because the rejected result must leave the contact state unchanged. The diagnostic uses a fixed airborne probe. It does not simulate flight.
+
+### Geometry interfaces
+
+[Projection](companion/camera.py) uses pixel-center coordinates with X right, Y down and Z forward in meters. [Depth ordering](companion/occlusion.py) needs same-frame, same-grid axial depths. A positive finite sample marks coverage. Uncertain ordering remains distinct from a missing creature pixel.
+
+[Contact](companion/contact.py) handles one support track at a time. Each frame advances a monotonic clock. An absent observation allows a short gap. An observation explicitly missing the tracked patch releases both feet. Each new view must reset the generation. A fresh landing is always explicit. The enclosing system must supply the patch, motion, uncertainty and observation times.
+
+The [diagnostic](diagnostics/replay.py) produces known inputs. The [tests](tests/test_replay.py) compare material positions with independent projection calculations and exercise opposite depth orders. These checks establish geometry behavior under exact inputs. They do not establish webcam accuracy, lighting quality or real-time throughput.
+
+## Quiet flight and cover
+
+In the live view the glider can watch a raised hand without flying toward it. A missed support sample can still end contact. It hovers nearby while checking again. The island retains its demonstration pacing.
+
+In Room, **Hide** becomes available when a stable foreground region appears large enough. Try a large opaque upright book away from your face. **Seeking cover** means an approach is in progress. **Behind cover** requires the current mask to cover at least 58 of 63 projected body samples. Choose **Come out** to end the attempt early. A missing target, a failed approach or a ten-second limit also ends it. The sampled core excludes wing tips.
+
+The local map tracks up to twelve regions by proximity and size. Only recent, repeated observations can steer the glider. Objects can merge or swap IDs. A camera cut discards the map. This is relative geometry within a view, without metric room reconstruction or persistent object recognition.
+
+## Experimental CUDA preview
+
+Use the first command below from the repository root. Use one camera page at a time. The CPU reference remains at port 8765. Preview preferences and permissions are separate on 8766. In Room, VDA indicates streaming depth. SAM + VDA indicates a prompt was submitted. A rejected mask can still leave depth unchanged. Allow startup time on the first request. The preview falls back to CPU depth after a request failure.
+
+```powershell
+..\.venv\Scripts\python.exe -B -m diagnostics.workbench --port 8766 --temporal --open
+..\.venv\Scripts\python.exe -B -m diagnostics.temporal_bench --size 294 --padding 0.03
+..\.venv\Scripts\python.exe -B -m diagnostics.temporal_bench --service
+```
+
+Use a separate terminal for benchmarks. Stop capture before --service because the replay replaces the active view history. The prepared Windows environment requires the optional .venv/temporal runtime. SAM 2.1 Tiny by Meta and Video Depth Anything Small by ByteDance and collaborators run locally. Upstream materials remain outside this application.
+
+## Crossing and scene diagnostics
+
+The temporal preview on 8766 now returns a packed silhouette after the raw depth bytes when X-Depth includes a layer name. The browser registers recent hand and object silhouettes against the current thumbnail. The reference on 8765 omits this extra data. Reload existing pages after server restart.
+
+From the repository root, run the following with the prepared public fixtures and CUDA runtime. The output separates silhouette intersection over union, missed near occlusion, false distant occlusion and spill outside the hand. The controlled sequence changes depth order without a corresponding change in appearance.
+
+```powershell
+..\.venv\Scripts\python.exe -B -m diagnostics.crossings
+```
+
+The local scene reviewer estimates people count, activity, a visible object and a coarse image region and relationship. Question marks indicate activity hypotheses. Repeated observations can influence quiet time and gaze. The preview cannot infer exact physical distance from a single image.
+
+## Hand interaction
+
+Reload the live view with Automatic perching and Auto flight. An open, stable palm with enough visible footprint can compete with the current support. The hand status changes to Open support while the geometry is plausible. Palm ready indicates a stable candidate. On palm indicates actual contact. A rest preference, close obstacles, lost landmarks or rapid changes can prevent a transfer. Lift and roll the hand gently to test following and release.
+
+The temporal preview optionally refines the first hand with a second MediaPipe regression on CUDA. The CUDA status indicates a recent successful regression. Geometry still requires agreement before using it. Both modes use the browser skeleton. The camera should be roughly level. No calibration or user gesture command is required.
+
+The optional benchmark is python -B -m diagnostics.interaction_bench from the repository root. It requires the prepared public fixtures, Qwen and the OpenCV Zoo MediaPipe hand pose conversion under .venv/temporal/articulation. The additional model and Apache 2.0 license stay alongside the isolated runtime. Run node --test tests/affordance.test.mjs for generated interaction checks.
+
+## Continuous video evaluation on Windows
+
+Run from this directory with the existing local model setup. The comparison requires the local fixture cache outside this application. No video files are bundled. Both comparison pages prohibit browser camera and microphone access and use a fake native driver.
+
+```powershell
+..\.venv\Scripts\python.exe -B -m tests.video_replay --gpu --compare
+```
+
+Open [updated playback](http://127.0.0.1:18769/?clip=vidyo) or [original playback](http://127.0.0.1:18770/?clip=vidyo). Press **Play public clip**. Switch builds with the header link. Keep one playback active. The services share local inference resources. Use Ctrl+C in the launching terminal to stop both.
+
+For command-line measurement, run `..\.venv\Scripts\python.exe -B -m tests.video_replay --gpu foreman johnny vidyo meeting cups vidyo3`. Add `--old` to use the frozen web source. Each test starts a separate Chrome profile, plays muted video at normal speed with looping, and emits aggregate numbers after 19.8 seconds of rendering. No camera recording or screenshots. The harness uses the Windows Chrome installation in Program Files.
+
+The local cache uses `../.venv/replay/d18` for the old web directory, conference WebM streams and converted Foreman CIF under `../.venv/replay` from the [Xiph test collection](https://media.xiph.org/video/derf/), plus the existing [SAM 2 gallery](https://github.com/facebookresearch/sam2/tree/main/demo/data/gallery) in the temporal checkout. Exact input names are in [the runner](tests/video_replay.py). Camera motion, occlusion order and physical support still need independent labels. A controller reporting contact does not establish correct placement.
+
+## Spatial preview
+
+Use the following commands from the repository root in separate sessions. Use one GPU preview at a time and stop the previous server with its power button before switching to release model memory. Startup includes SHA-256 integrity checking and model initialization. The first depth request can take tens of seconds. Look for **Hybrid** in Room before evaluating.
+
+```powershell
+$env:OMP_NUM_THREADS = "4"
+$env:HF_HUB_OFFLINE = "1"
+..\.venv\Scripts\python.exe -B -m diagnostics.workbench --hybrid --port 8767 --open
+..\.venv\Scripts\python.exe -B -m tests.video_replay --hybrid --serve 18771
+```
+
+Open [live preview](http://127.0.0.1:8767/) or [public replay](http://127.0.0.1:18771/?clip=coffee). Keep automatic perching for autonomous visits. Open **3D room view** and adjust Orbit. Violet dots sample the last neural depth keyframe. Cyan dots have survived multiple updates. The gold point represents a proposed landing site. Fresh geometry and clearance still govern the actual landing. Replay timeline colors denote other flight in gray, contact in green and a chosen investigation in violet. Only the first 19.8 seconds contribute to its summary. A preloaded command-line comparison can be run with `-m tests.video_replay --hybrid coffee cups`. Use `--world` for StreamVGGT alone as the depth source or `--gpu` for VDA.
+
+The experimental setup adds the official StreamVGGT checkout at `../.venv/stream/source` (05682bcb05683c4c71522e9cb618fc8ca349063c) and [model.safetensors](https://huggingface.co/lch01/StreamVGGT/tree/f9ba55b1955bc4f34337c51142158a9aa2862c7f) at `../.venv/stream`. Retain the [StreamVGGT authors' license and attribution](https://github.com/wzzheng/StreamVGGT/blob/05682bcb05683c4c71522e9cb618fc8ca349063c/LICENSE.txt). The existing CUDA temporal runtime supplies Torch, torchvision and einops. Extra wheels in `../.venv/stream/deps` include transformers 4.52.4, huggingface-hub 0.33.5, safetensors 0.5.3 and tokenizers 0.21.4. No remote model lookup is required. The geometry profiler is `python -B -m tests.stream_bench johnny coffee foreman --width 294 518` using the application interpreter.

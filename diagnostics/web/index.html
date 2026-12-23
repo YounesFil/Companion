@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en" data-viewer="__VIEWER__">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="capability" content="__CAPABILITY__">
+  <title>Companion · Capture lab</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/workbench.css">
+  <script src="/workbench.js" defer></script>
+</head>
+<body>
+<svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/></symbol>
+  <symbol id="camera" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-3v10l-6-3"/></symbol>
+  <symbol id="key" viewBox="0 0 24 24"><rect x="1" y="5" width="22" height="14" rx="3"/><path d="M5 9h.1M8.5 9h.1M12 9h.1M15.5 9h.1M19 9h.1M5 12h.1M8.5 12h.1M12 12h.1M15.5 12h.1M19 12h.1M8 15h8"/></symbol>
+  <symbol id="full" viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M8 21H3v-5m13 5h5v-5"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 4a1.4 1.4 0 0 1 2-1.2l13 8a1.4 1.4 0 0 1 0 2.4l-13 8A1.4 1.4 0 0 1 6 20Z"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4.5" d="M8 5v14m8-14v14"/></symbol>
+  <symbol id="back" viewBox="0 0 24 24"><path d="M5 5v14M19 5 9 12l10 7z" fill="currentColor"/></symbol>
+  <symbol id="forward" viewBox="0 0 24 24"><path d="M19 5v14M5 5l10 7-10 7z" fill="currentColor"/></symbol>
+  <symbol id="restart" viewBox="0 0 24 24"><path d="M4 4v6h6M4.3 10a8 8 0 1 1 .8 7"/></symbol>
+  <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M6 18 18 6H7m11 0v11"/></symbol>
+  <symbol id="view" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8"/></symbol>
+  <symbol id="scope" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/></symbol>
+  <symbol id="power" viewBox="0 0 24 24"><path d="M12 2v10M6.5 5a9 9 0 1 0 11 0"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+</svg>
+<header>
+  <div class="container row">
+    <img src="/mark.svg" alt="" width="36" height="36">
+    <strong>Companion</strong><span class="slash">/</span><h1>Capture lab</h1>
+    <div class="grow"></div>
+    <a class="companion-link" href="/">Live companion</a>
+    <div id="connection" class="status"><i></i><span>Local session</span></div>
+    <button id="help" title="Keyboard shortcuts" aria-label="Keyboard shortcuts"><svg><use href="#key"/></svg></button>
+    <button id="powerButton" aria-label="Stop local server" title="Stop local server"><svg><use href="#power"/></svg></button>
+  </div>
+</header>
+<main class="container">
+  <div id="notice" role="alert" hidden></div>
+  <div class="layout">
+    <div>
+      <section class="panel" id="monitor">
+        <div class="bar row">
+          <svg><use href="#view"/></svg><h2>Preview</h2><span id="resolution">960 × 540</span>
+          <div class="grow"></div>
+          <div id="layers" class="segmented">
+            <button id="color" aria-pressed="true">Color</button>
+            <button id="depth" aria-pressed="false">Depth</button>
+          </div>
+          <button id="fullscreen" aria-label="Toggle fullscreen" title="Fullscreen (F)"><svg><use href="#full"/></svg></button>
+        </div>
+        <div class="screen">
+          <canvas id="image" width="960" height="540" aria-label="Selected input preview"></canvas>
+          <div id="placeholder">Preparing scene…</div>
+          <div id="legend" hidden>1.8 m <span></span> 4.0 m</div>
+          <div id="probe" hidden></div>
+          <div id="live" class="status" hidden><i></i>Camera on</div>
+        </div>
+        <div id="transport">
+          <input id="seek" type="range" min="0" max="119" value="0" aria-label="Frame position">
+          <div class="row">
+            <button id="toggle" class="primary" title="Pause (Space)" aria-label="Pause"><svg><use href="#pause"/></svg></button>
+            <button id="previous" aria-label="Previous frame" title="Previous frame (Left)"><svg><use href="#back"/></svg></button>
+            <button id="next" aria-label="Next frame" title="Next frame (Right)"><svg><use href="#forward"/></svg></button>
+            <button id="reset" aria-label="Restart" title="Restart (R)"><svg><use href="#restart"/></svg></button>
+            <span class="mono"><span id="clock">0.000</span> <span class="muted">/ 4.000 s</span></span>
+            <div class="grow"></div>
+            <label class="small">Speed
+              <select id="speed" aria-label="Playback speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option></select>
+            </label>
+          </div>
+        </div>
+        <div class="row" id="cameraBar" hidden>
+          <span id="cameraHint">Python opens the selected device locally.</span>
+          <div class="grow"></div><button id="activate" class="primary">Start camera</button>
+        </div>
+      </section>
+      <div class="foot row">
+        <svg><use href="#scope"/></svg><span id="hint">Click the preview to inspect a pixel.</span>
+        <div class="grow"></div><span>Recording off</span>
+      </div>
+    </div>
+    <aside>
+      <section class="panel padded input-panel">
+        <h2>Input source</h2>
+        <div class="segmented source">
+          <button id="test" aria-pressed="true"><svg><use href="#cube"/></svg>Test scene</button>
+          <button id="webcam" aria-pressed="false"><svg><use href="#camera"/></svg>Webcam</button>
+        </div>
+        <select id="scene" aria-label="Test scene">
+          <option value="bounce">Ball bounce</option>
+          <option value="edge">Roll off edge</option>
+          <option value="remove">Remove platform</option>
+          <option value="chart">Timing chart</option>
+        </select>
+        <label id="devices" hidden>Device index
+          <input type="number" id="device" required min="0" max="9" step="1" value="0">
+        </label>
+      </section>
+      <section class="panel padded metrics">
+        <div class="row"><h2>Frame inspector</h2><div class="grow"></div><svg><use href="#pulse"/></svg></div>
+        <dl>
+          <div><dt>Frame ID</dt><dd id="frame">—</dd></div>
+          <div><dt id="timeLabel">Simulation time</dt><dd id="time">—</dd></div>
+          <div><dt id="rateLabel">Source rate</dt><dd id="rate">—</dd></div>
+          <div><dt>Preview rate</dt><dd id="draw">—</dd></div>
+          <div><dt>Preview skips</dt><dd id="skips" title="Frames bypassed by the preview since the last input change or restart">—</dd></div>
+          <div><dt>Request to draw</dt><dd id="latency">—</dd></div>
+        </dl>
+        <div id="motion">
+          <hr>
+          <div class="row"><h3>Ball motion</h3><div class="grow"></div><span id="phase">—</span></div>
+          <dl>
+            <div><dt>Base height</dt><dd id="height">—</dd></div>
+            <div><dt>Speed</dt><dd id="velocity">—</dd></div>
+            <div><dt>Impacts</dt><dd id="hits">—</dd></div>
+          </dl>
+          <a id="rerun" class="action" href="/orbit.html?scene=bounce" target="_blank" rel="noopener"><svg><use href="#cube"/></svg>Open in Rerun<svg><use href="#arrow"/></svg></a>
+        </div>
+        <div id="captureInfo" hidden>
+          <hr><h3>Camera timing</h3>
+          <dl>
+            <div><dt>Backend</dt><dd id="backend">—</dd></div>
+            <div><dt>Age at fetch</dt><dd id="age">—</dd></div>
+            <div><dt>Sensor time</dt><dd>Unknown</dd></div>
+          </dl>
+        </div>
+      </section>
+    </aside>
+  </div>
+</main>
+<dialog id="shutdown">
+  <h2>Stop the local server?</h2>
+  <p>This closes the camera and ends previews in all tabs. Run Start Companion to reconnect.</p>
+  <div class="row"><div class="grow"></div><button id="cancel">Cancel</button><button id="quit" class="primary">Stop server</button></div>
+</dialog>
+<dialog id="shortcuts">
+  <div class="row"><h2>Playback shortcuts</h2><div class="grow"></div><button id="dismiss" aria-label="Close"><svg><use href="#close"/></svg></button></div>
+  <dl>
+    <div><dt>Play or pause</dt><dd>Space</dd></div>
+    <div><dt>Step one frame</dt><dd>← / →</dd></div>
+    <div><dt>Restart</dt><dd>R</dd></div>
+    <div><dt>Toggle depth</dt><dd>D</dd></div>
+    <div><dt>Fullscreen</dt><dd>F</dd></div>
+    <div><dt>Clear pixel sample</dt><dd>Esc</dd></div>
+  </dl>
+</dialog>
+</body>
+</html>

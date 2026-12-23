@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Companion · Spatial inspection</title>
+  <link rel="icon" href="/mark.svg">
+  <style>
+    body { margin:0; background:#17181c; color:#e0dfec; font:15px system-ui }
+    p { position:absolute; inset:43% 0 auto; text-align:center }
+    canvas { width:100vw; height:100vh; display:block }
+  </style>
+</head>
+<body>
+  <p id="status">Loading the local Rerun viewer…</p>
+  <canvas id="view"></canvas>
+  <script src="/re_viewer.js"></script>
+  <script src="/orbit.js"></script>
+</body>
+</html>
