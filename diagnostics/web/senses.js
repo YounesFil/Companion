@@ -1,7 +1,7 @@
 import {reconstruct,palmSurface} from "./affordance.js";
 import {decodeLayer, transport, depthOrder} from "./layers.js";
 import {foreground} from "./space.js";
-import {change, selectPatch, matte, suggestion, flightPlane} from "./room.js";
+import {change, localMotion, selectPatch, matte, suggestion, flightPlane} from "./room.js";
 
 const clock = () => performance.now() / 1000;
 
@@ -138,6 +138,8 @@ export class Senses {
     this.controller?.abort();
     this.controller=new AbortController();
     this.pending=new Set();
+    this.motionFrame=null;
+    this.motionTime=-Infinity;
     this.last={objects:-Infinity,depth:-Infinity, interpret:-Infinity, hands:-Infinity, light:-Infinity};
     this.handStamp=this.personStamp=this.previousHandStamp=-Infinity;
     this.previousHands=[];
@@ -194,6 +196,7 @@ export class Senses {
       this.previousHandStamp=this.handStamp;
       this.handStamp=stamp;
       this.hands=data.hands;
+      if (this.hands.length) this.attention.observeHand(this.hands[0][9],stamp);
       this.flight.space.observePalm(this.hands[0]?.[9],stamp);
       const surfaces=[];
       this.hands.forEach((points,i)=>{
@@ -252,6 +255,16 @@ export class Senses {
     this.frameTime=t;
     const image=sample(this.small,source);
     this.current=image.data;
+    if (t-this.motionTime>=.055) {
+      const space=this.flight.space;
+      const head=t-space.headStamp<.2 ? space.head : null;
+      const spot=t-this.motionTime<.18 ?
+        localMotion(this.motionFrame,image.data,head,this.flight.motionSpot) : null;
+      this.flight.motionSpot=spot;
+      this.motionFrame=image.data;
+      this.motionTime=t;
+      if (spot) this.attention.observeMotion(space,spot,t,this.aspect);
+    }
     if (t-this.last.light >= (this.busyPose ? .18 : .128)) {
       this.last.light=t;
       // At native resolution, retain the local noise and edge widths which
@@ -262,10 +275,10 @@ export class Senses {
       const sy=Math.max(0,Math.min(h-64,Math.round(focus.y*h-32)));
       this.detail.drawImage(source,sx,sy,96,64,0,0,96,64);
       this.habitat.sampleImage(image,t,this.detail.getImageData(0,0,96,64),h);
-      const {spot,cut}=change(this.view,image.data);
-      this.flight.motionSpot=spot;
+      const {cut}=change(this.view,image.data);
       this.view=image.data;
       if (cut) {
+        this.motionFrame=this.flight.motionSpot=null;
         this.controller.abort();
         this.controller=new AbortController();
         this.pending=new Set();
@@ -366,7 +379,7 @@ export class Senses {
         const plane=flightPlane(this.depth,{landed:false},this.flight.pose?.face,
           this.flight.span || .38,this.aspect,person);
         space.update(foreground(this.depth,person,hands,head,plane),stamp,this.aspect);
-        this.attention.observeScene(space,info.world,stamp,hands,this.objects ? null : this.flight.motionSpot,head);
+        this.attention.observeScene(space,info.world,stamp,[],null,head);
         const desk=selectPatch(info.patches,this.flight.candidate,person,hands,this.depth);
         this.flight.observeDesk(desk,stamp,now);
         this.preview(this.depth,desk);

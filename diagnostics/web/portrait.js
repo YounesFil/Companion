@@ -92,7 +92,7 @@ export class Portrait {
     this.worker = null;
     this.ready = this.busy = false;
     this.witness.canvas.width=240;
-    this.pending=this.reference=this.patch=this.anchor=null;
+    this.latest=this.pending=this.reference=this.patch=this.anchor=null;
     this.lastLight = this.lastFrame = -Infinity;
     this.sequence = 0;
     this.latency = this.interval = 0;
@@ -128,8 +128,16 @@ export class Portrait {
         this.anchor=this.patch && this.pending;
         this.reference=shoulderSample(this.pending,this.patch);
         this.pending=null;
+        // Reconcile a delayed pose immediately with the newest frame.
+        if (this.anchor && this.latest?.stamp>data.stamp)
+          this.verify(this.latest.image,this.latest.stamp);
       } else fail(data.message);
     };
+  }
+
+  verify(snapshot,stamp) {
+    const still=unchanged(this.reference,shoulderSample(snapshot,this.patch));
+    this.confirm(stamp,still ? this.patch : followEdge(this.anchor,snapshot,this.patch));
   }
 
   sample(video, width, height, stamp) {
@@ -147,16 +155,14 @@ export class Portrait {
       }
       this.onLight({level: (left+right)/2, direction: right-left, warmth});
     }
-    if (!this.ready || stamp-this.lastFrame<21) return;
+    if (!this.ready) return;
     const witnessHeight=Math.round(240*height/width);
     if (this.witness.canvas.height!==witnessHeight) this.witness.canvas.height=witnessHeight;
     this.witness.drawImage(video,0,0,240,witnessHeight);
     const snapshot=this.witness.getImageData(0,0,240,witnessHeight);
-    if (this.anchor) {
-      const still=unchanged(this.reference,shoulderSample(snapshot,this.patch));
-      this.confirm(stamp,still ? this.patch : followEdge(this.anchor,snapshot,this.patch));
-    }
-    if (this.busy) return;
+    this.latest={image:snapshot,stamp};
+    if (this.anchor) this.verify(snapshot,stamp);
+    if (this.busy || stamp-this.lastFrame<21) return;
     this.pending=snapshot;
     const gap = stamp-this.lastFrame;
     if (gap>0 && gap<500) this.interval=this.interval ? .85*this.interval+.15*gap : gap;

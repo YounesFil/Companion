@@ -263,7 +263,7 @@ async function update(now) {
       $("connection").classList.add("offline");
       $("connection").querySelector("span").textContent = "Disconnected";
     }
-    notice(offline ? "Local server unavailable. Start Companion and reload this page." : error.message);
+    notice(offline ? "Local server unavailable. Restart the local server and reload this page." : error.message);
   } finally {
     busy = false;
   }
@@ -294,7 +294,7 @@ $("quit").onclick = async () => {
     $("powerButton").disabled = true;
     $("connection").classList.add("offline");
     $("connection").querySelector("span").textContent = "Server stopped";
-    clearFrame("Run Start Companion to reconnect.");
+    clearFrame("Restart the local server and reload this page.");
     notice();
   } catch {
     notice("Could not reach the server. Check the launch window.");

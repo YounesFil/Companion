@@ -27,6 +27,12 @@ Open [Live view](http://127.0.0.1:8765/) while the process is running. Use the p
 - Observe the visible mood, focus, energy, curiosity, trust and favorite. Repeated interactions change the weights of future decisions. **Remember interactions** is off initially. It saves the last 24 deliberate requests as event codes, bounded counts, learned affinities, preferences and interaction trust in local browser storage. It is specific to the current browser and origin. Camera-derived changes to mood or trust stay transient. Older six-value records are ignored and cleared on save or reset. Clear the checkbox to erase the saved copy. **Reset** also resets the active character. There is no saved video, transcript or identity.
 - The scene label shows a tentative interpretation and sometimes an action to consider. A separate local controller can ignore a proposal, become accustomed to repeated cues, respond to motion or rest. Qwen assesses the setting, focus, next action and possible contact errors. [Camera privacy and local inference](PRIVACY.md) explains the data flow. There is no open conversation or instruction following in this version.
 
+### How the glider selects a target
+
+The browser compares small regions in successive frames. Motion near a hand or a detected object reinforces that target. Motion elsewhere can form a temporary target even if the detector has no name for it. The controller also considers the tracked person, nearby shapes in the depth map and, in the hybrid build, groups of tracked points.
+
+A target can draw the glider's gaze without starting a flight. For travel the controller searches for a clear viewing position, checks the cost of reaching it and compares it with other eligible goals. A detour can keep an investigation active. After arriving, the glider may try another viewing angle if the target is steady and the path remains clear. This uses projected positions and approximate depth. It can miss obstructions and mistake camera movement for object movement.
+
 ### Reading live diagnostics
 
 Render fps measures drawing. Pose ms estimates sampling-to-result time, Hz measures submission rate, and Room ms measures a single depth request including transport. They exclude sensor latency. **Tracker ready** means the pose graph ran a warmup. **Pose offline** leaves flight and other independent features available. A first model load can take longer. Slow frames defer scene interpretation and reduce depth and hand frequency. Restart the preview if a first load stalls.
@@ -128,7 +134,7 @@ For optional spatial inspection, use the additional [locked dependencies](requir
 - [Studio](diagnostics/studio.py) intersects pinhole rays with a sphere and a finite plane. Shadow softness and the sky are illustration choices. [Workbench](diagnostics/workbench.py) exposes the inputs to the [browser](diagnostics/web/index.html) without importing the Rerun SDK.
 - [Tests](tests/test_capture.py) inject substitutes for all camera checks. [HTTP checks](tests/test_workbench.py) run on private ephemeral loopback ports.
 
-## Earlier six-frame diagnostic
+## Six-frame geometry diagnostic
 
 Run `..\.venv\Scripts\python.exe -B -m diagnostics.replay contact.png` with a new output name if needed.
 
@@ -160,7 +166,7 @@ Use the first command below from the repository root. Use one camera page at a t
 ..\.venv\Scripts\python.exe -B -m diagnostics.temporal_bench --service
 ```
 
-Use a separate terminal for benchmarks. Stop capture before --service because the replay replaces the active view history. The prepared Windows environment requires the optional .venv/temporal runtime. SAM 2.1 Tiny by Meta and Video Depth Anything Small by ByteDance and collaborators run locally. Upstream materials remain outside this application.
+Use a separate terminal for benchmarks. Stop capture before --service because the replay replaces the active view history. The prepared Windows environment requires the optional `../.venv/temporal` runtime. SAM 2.1 Tiny by Meta and Video Depth Anything Small by ByteDance and collaborators run locally. Upstream materials remain outside this application.
 
 ## Crossing and scene diagnostics
 
@@ -176,11 +182,11 @@ The local scene reviewer estimates people count, activity, a visible object and 
 
 ## Hand interaction
 
-Reload the live view with Automatic perching and Auto flight. An open, stable palm with enough visible footprint can compete with the current support. The hand status changes to Open support while the geometry is plausible. Palm ready indicates a stable candidate. On palm indicates actual contact. A rest preference, close obstacles, lost landmarks or rapid changes can prevent a transfer. Lift and roll the hand gently to test following and release.
+Reload the live view with Automatic perching and Auto flight. An open, stable palm with enough visible footprint can compete with the current support. The hand status changes to Open support while the geometry is plausible. Palm ready indicates a stable candidate. On palm means the controller accepted a hand as a support. It cannot verify physical contact. A rest preference, close obstacles, lost landmarks or rapid changes can prevent a transfer. Lift and roll the hand gently to test following and release.
 
 The temporal preview optionally refines the first hand with a second MediaPipe regression on CUDA. The CUDA status indicates a recent successful regression. Geometry still requires agreement before using it. Both modes use the browser skeleton. The camera should be roughly level. No calibration or user gesture command is required.
 
-The optional benchmark is python -B -m diagnostics.interaction_bench from the repository root. It requires the prepared public fixtures, Qwen and the OpenCV Zoo MediaPipe hand pose conversion under .venv/temporal/articulation. The additional model and Apache 2.0 license stay alongside the isolated runtime. Run node --test tests/affordance.test.mjs for generated interaction checks.
+The optional benchmark is `python -B -m diagnostics.interaction_bench` from the repository root. It requires the prepared public fixtures, Qwen and the OpenCV Zoo MediaPipe hand pose conversion under `../.venv/temporal/articulation`. The additional model and Apache 2.0 license stay alongside the isolated runtime. Run `node --test tests/affordance.test.mjs` for generated interaction checks.
 
 ## Continuous video evaluation on Windows
 
@@ -213,7 +219,7 @@ The experimental setup adds the official StreamVGGT checkout at `../.venv/stream
 
 ### Optional object recognition
 
-The temporal and spatial previews detect an optional [OpenCV Zoo YOLOX model](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_yolox) at startup. In the prepared CUDA environment, place the full-precision object_detection_yolox_2022nov.onnx file at `../.venv/temporal/detector/yolox.onnx` with its upstream Apache 2.0 license. Its SHA-256 is `c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063`. It uses the isolated ONNX Runtime GPU installation shared with the hand regressor. No model is downloaded on launch. Omitting this file restores the motion cue fallback after restarting the service.
+The temporal and spatial previews detect an optional [OpenCV Zoo YOLOX model](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_yolox) at startup. In the prepared CUDA environment, place the full-precision object_detection_yolox_2022nov.onnx file at `../.venv/temporal/detector/yolox.onnx` with its upstream Apache 2.0 license. Its SHA-256 is `c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063`. It uses the isolated ONNX Runtime GPU installation shared with the hand regressor. No model is downloaded on launch. Motion cues run with or without the detector. Without these weights the browser has no YOLOX category predictions.
 
 Recognition proposes transient targets. The browser associates them by category, timing, predicted position, shape and a coarse colour histogram. A class alone cannot make a surface safe to land on. Geometric obstacles and body tracking have separate authority. The planner uses a camera-relative range derived from the current inverse depth scale. Distances are approximate and cannot be interpreted as metres. A view reset clears target associations. In Automatic mode the glider can watch first, inspect from a reachable position, or decline the opportunity.
 ### Deterministic decision replay

@@ -37,7 +37,7 @@ Start on the island and click to guide the glider without opening the camera. To
 
 I use two types of replay. [Browser replay](tests/video_replay.py) feeds video through the application and measures rendering, tracking and contact. [Decision replay](tests/decision_replay.mjs) gives the controller the same recorded model outputs and a fixed random seed to isolate changes in behavior.
 
-In one 55-second Chrome run on the VOT2018 cat1 sequence with the hybrid backend and an RTX 4080 Laptop GPU, the page averaged 52 frames per second. The controller reported seven departures from surfaces and about 16 seconds of slow movement in the air. The video has no labels for safe landing sites. These measurements describe controller behavior. They cannot establish that a landing looked convincing or measure camera-to-display delay.
+In a 55-second Chrome run with [the earlier controller](https://github.com/YounesFil/Companion/tree/dfa53c0) on the VOT2018 cat1 sequence with the hybrid backend and an RTX 4080 Laptop GPU, the page averaged 52 frames per second. The controller reported seven departures from surfaces and about 16 seconds of slow movement in the air. The video has no labels for safe landing sites. These measurements describe controller behavior. They cannot establish that a landing looked convincing or measure camera-to-display delay.
 
 ## Tests
 

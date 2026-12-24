@@ -33,6 +33,8 @@ export class Goals {
 
   evaluate(m,f,p,t) {
     if (t-p.t>.35) return {reason:"stale"};
+    if (p.kind==="company" && f.contact==="shoulder" && p.motion<.08)
+      return {reason:"nearby"};
     const memory=m.experience.get(p.id);
     const age=t-p.returned;
     const moved=memory?.point && Math.hypot((p.x-memory.point.x)*f.aspect,p.y-memory.point.y)>.16;
@@ -53,7 +55,12 @@ export class Goals {
     const cue=m.advice?.action;
     const encouraged=(cue==="explore" && !social) || (cue==="approach" && social);
     const continuity=this.pending?.id===p.id && this.pending.since===p.since;
+    // Sustained, unexamined evidence accumulates value while the glider
+    // rests. Familiar targets regain value only after a change of context.
+    const observed=Math.min(1,(p.t-p.since)/4);
+    const unanswered=memory && !moved ? 0 : observed;
     const motives={
+      attention:unanswered*m.curiosity*(social ? .55 : .24),
       curiosity:m.curiosity*(.48+.32*p.motion),
       affinity:.32*affinity,
       movement:.32*p.motion,
@@ -81,7 +88,13 @@ export class Goals {
       this.reasons.set(p.id,choice);
       if (!choice.goal) continue;
       if (choice.utility<=threshold) choice.reason="score";
-      else if (!best || choice.utility>best.choice.utility) best={p,choice};
+      else {
+        const reachable=choice.cost>=.13 && choice.cost<=1.1;
+        // Keep gaze-only candidates from monopolizing the travel queue.
+        if (!best || (reachable && !best.reachable) ||
+            (reachable===best.reachable && choice.utility>best.choice.utility))
+          best={p,choice,reachable};
+      }
     }
     if (!best) {
       this.reason="no candidate";
@@ -128,8 +141,9 @@ export class Goals {
     this.reason="reconsidering";
     this.reasons.set(task.id,{reason});
     this.remember(m,task.id,t,reason,Boolean(task.arrived));
-    this.pauseUntil=t+(task.arrived ? 2.5 : 1.25);
+    this.pauseUntil=t+(task.arrived ? 2.5 : task.moving ? 1.25 : .45);
     m.nextInquiry=this.pauseUntil+2*(1-m.curiosity)+m.random();
+    if (!task.moving) m.nextInquiry=this.pauseUntil;
     if (task.arrived) m.curiosity*=.56;
     m.inquiry=f.pursuit=null;
     if (task.moving) f.hover={x:f.x.p,y:f.y.p};
@@ -199,7 +213,16 @@ export class Goals {
     if (!goal) return this.finish(m,f,task,t,"blocked");
     task.goal=goal;
     task.target=p;
-    if (!task.moving && t-task.start>.46 && t-p.t<.35) {
+    if (task.arrived && t-task.arrived>.32 && !task.scanned && t-p.t<.25) {
+      task.scanned=true;
+      task.inspection=f.nextView(p,t,goal,m.curiosity);
+    }
+    if (task.inspection) {
+      const q=f.followView(p,t,task.inspection);
+      if (q) task.goal=q;
+      else task.inspection=null;
+    }
+    if (!task.moving && t-task.start>(p.motion>.35 ? .22 : .36) && t-p.t<.35) {
       task.moving=true;
       m.express("Curious","Investigating "+p.kind,"A closer look.");
     }

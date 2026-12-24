@@ -112,6 +112,49 @@ export function change(previous, next) {
   return {spot,cut};
 }
 
+// A local change should attract attention where it occurred. A global
+// centroid between two moving regions often points at empty background.
+// Sample on a 2-pixel grid and pool into overlapping 24 x 24 windows.
+export function localMotion(previous,current,head,prior) {
+  if (!previous || !current) return null;
+  const weights=new Float32Array(20*12);
+  let total=0,active=0,offset=0;
+  for (let i=1;i<current.length;i+=64) offset+=current[i]-previous[i];
+  offset/=current.length/64;
+  for (let y=0;y<90;y+=2) for (let x=0;x<160;x+=2) {
+    const i=4*(160*y+x)+1;
+    const d=Math.abs(current[i]-previous[i]-offset);
+    if (d<24) continue;
+    active++;
+    if (head && x/160>head.left && x/160<head.right &&
+        y/90>head.top && y/90<head.bottom) continue;
+    const weight=Math.min(90,d-16);
+    weights[(y>>3)*20+(x>>3)]+=weight;
+    total+=weight;
+  }
+  if (active>900 || total<220) return null;
+  let best=null,score=0;
+  for (let v=1;v<11;v++) for (let u=1;u<19;u++) {
+    let sum=0,x=0,y=0;
+    for (let j=v-1;j<=v+1;j++) for (let i=u-1;i<=u+1;i++) {
+      const w=weights[j*20+i];
+      sum+=w;
+      x+=w*(i+.5);
+      y+=w*(j+.5);
+    }
+    if (sum<220 || sum<total*.17) continue;
+    x/=20*sum;
+    y=Math.min(.99,y*8/(90*sum));
+    const near=prior && Math.hypot((x-prior.x)*1.78,y-prior.y)<.19;
+    const value=sum*(near ? 1.45 : 1);
+    if (value>score) {
+      best={x,y,energy:Math.min(1,sum/1800)};
+      score=value;
+    }
+  }
+  return best;
+}
+
 export function anchorDepth(depth, patch) {
   if (!depth || !patch) return null;
   if (patch.kind==="palm") return sample(depth,patch.x,patch.y+.014);

@@ -116,7 +116,11 @@ function preview(map, desk) {
   const image=ctx.createImageData(map.width,map.height);
   for (let i=0;i<map.data.length;i++) {
     const value=map.data[i];
-    image.data.set([22+value*.78,21+value*.84,41+value*.76,255],4*i);
+    const k=4*i;
+    image.data[k]=22+value*.78;
+    image.data[k+1]=21+value*.84;
+    image.data[k+2]=41+value*.76;
+    image.data[k+3]=255;
   }
   ctx.putImageData(image,0,0);
   ctx.fillStyle="#53eeff";
@@ -159,7 +163,7 @@ $("perching").onchange=() => {
 
 function resize() {
   if (scene.clientWidth && scene.clientHeight) {
-    habitat.resize(scene.clientWidth,scene.clientHeight,conserve);
+    habitat.resize(scene.clientWidth,scene.clientHeight,live || conserve);
   }
 }
 
@@ -272,6 +276,7 @@ function frame(image, width, height, time) {
     }
     live = true;
     setAspect(width/height);
+    resize();
     resetMotion();
     controls();
     senses.start(motion,attention,aspect);
@@ -287,10 +292,8 @@ function stop() {
   live = false;
   portrait.reset();
   senses.reset();
-  if (conserve) {
-    conserve=false;
-    resize();
-  }
+  conserve=false;
+  resize();
   restoreAt=0;
   $("tracker").textContent = "";
   lastStatus = "";
@@ -400,7 +403,7 @@ $("quit").onclick = async () => {
     await post("shutdown");
     closed = true;
     $("waiting").hidden = false;
-    $("waiting").textContent = "Server stopped. Run Start Companion to reopen.";
+    $("waiting").textContent = "Server stopped. Restart the local server and reload this page.";
     document.querySelector("main").inert = true;
     $("powerButton").disabled = true;
   } catch {
@@ -429,13 +432,13 @@ function animate(ms) {
   requestAnimationFrame(animate);
   const t = ms/1000;
   const dt = Math.max(0,t-lastDraw);
-  if (document.hidden || dt < 1/65) return;
+  if (document.hidden || dt < 1/80) return;
   lastDraw = t;
   if (live) senses.register(t);
   if (t >= nextChoice) {
     if (closeUp) attention.nextTrip = t+10;
     attention.decide(motion,t);
-    nextChoice = t+.11;
+    nextChoice = t+(live ? .075 : .11);
   }
   const state = motion.step(t,dt,aspect);
   state.energy=attention.energy;

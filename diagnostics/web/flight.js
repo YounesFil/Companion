@@ -339,19 +339,63 @@ export class Flight {
     const boxes=this.space.barriers(t,size*1.1/nearest,aspect);
     const bounds=flightBounds(size,aspect,z ?? 1);
     const r=Math.max(.23,size*1.12)/nearest;
-    let best=null, cost=Infinity;
-    for (let i=0;i<16;i++) {
-      const a=i*Math.PI/8;
-      const q={x:aim.x+r*Math.cos(a)/aspect,y:aim.y+r*Math.sin(a)+size*.44,z};
-      if (q.y<bounds.top || q.y>bounds.bottom || q.x<bounds.left || q.x>bounds.right ||
-          boxes.some(b=>q.x>b.left && q.x<b.right && q.y>b.top && q.y<b.bottom) ||
-          !clearPath(start,q,boxes)) continue;
-      const travel=distance(start,q);
-      const penalty=prior ? distance(q,prior)*2 : Math.abs(travel-.33);
-      const score=penalty+.25*travel+.09*Math.max(0,Math.sin(a));
-      if (score<cost) {best=q;cost=score;}
+    let best=null, cost=Infinity, fallback=null, fallbackCost=Infinity;
+    // A close face or a large foreground object can cover the entire
+    // preferred ring. Search farther out before abandoning an observation.
+    for (const radius of [r,r*1.45,r*1.95]) {
+      for (let i=0;i<16;i++) {
+        const a=i*Math.PI/8;
+        const q={x:aim.x+radius*Math.cos(a)/aspect,y:aim.y+radius*Math.sin(a)+size*.44,z};
+        if (q.y<bounds.top || q.y>bounds.bottom || q.x<bounds.left || q.x>bounds.right ||
+            boxes.some(b=>q.x>b.left && q.x<b.right && q.y>b.top && q.y<b.bottom)) continue;
+        const travel=distance(start,q);
+        const penalty=prior ? distance(q,prior)*2 : Math.abs(travel-.33);
+        const score=penalty+.25*travel+.09*Math.max(0,Math.sin(a));
+        if (!clearPath(start,q,boxes)) {
+          if (score<fallbackCost) {fallback=q;fallbackCost=score;}
+        } else if (score<cost) {best=q;cost=score;}
+      }
+      if (best) return best;
+    }
+    if (!fallback || distance(start,fallback)>1.1) return null;
+    const waypoint=steer(start,fallback,boxes,size,aspect);
+    return waypoint!==start ? fallback : null;
+  }
+
+  // Choose a second viewing angle for a stationary subject. Sample the
+  // arc in image-height units and reject routes that cross a barrier.
+  nextView(target,t,goal,curiosity) {
+    if (curiosity<.35 || target.motion>.55) return null;
+    const aspect=this.aspect;
+    const dx=(goal.x-target.x)*aspect,dy=goal.y-target.y-this.scale*.44;
+    const radius=Math.hypot(dx,dy);
+    if (radius<.16) return null;
+    let best=null,score=-Infinity;
+    for (const sign of [-1,1]) {
+      const angle=sign*(.58+.65*curiosity);
+      const path={radius,start:t,heading:Math.atan2(dy,dx),angle,z:goal.z};
+      let cost=0,from=goal;
+      for (let i=1;i<=5;i++) {
+        const q=this.followView(target,t,path,i/5,from);
+        if (!q) {cost=Infinity;break;}
+        cost+=Math.abs(q.x-.5)*.2+Math.abs(q.y-.55)*.1;
+        from=q;
+      }
+      if (-cost>score) {best=path;score=-cost;}
     }
     return best;
+  }
+
+  followView(target,t,path,progress=clamp((t-path.start)/.85,0,1),from={x:this.x.p,y:this.y.p}) {
+    const {aspect,scale}=this;
+    const a=path.heading+path.angle*progress*progress*(3-2*progress);
+    const q={x:target.x+path.radius*Math.cos(a)/aspect,
+      y:target.y+path.radius*Math.sin(a)+scale*.44,z:path.z};
+    const bounds=flightBounds(scale,aspect,q.z ?? 1);
+    const boxes=this.space.barriers(t,scale*1.1/Math.min(1,q.z ?? 1,this.z.p),aspect);
+    if (q.x<bounds.left || q.x>bounds.right || q.y<bounds.top || q.y>bounds.bottom ||
+        !clearPath(from,q,boxes)) return null;
+    return q;
   }
 
   // Score short, collision-free glides around observed activity. A sparse
@@ -512,12 +556,18 @@ export class Flight {
         y = this.command.point.y + this.scale * .4;
         z = .95 + .12*arc;
       } else if (near) {
-        x = this.x.p + (this.x.p < near.x ? -.22 : .22);
-        y = this.y.p - .18;
+        // Establish a refuge relative to the hand. Preserve the escape side
+        // during a crossing and avoid snapping back to the old hover point.
+        const side=this.refuge?.until>now ? this.refuge.side :
+          this.x.p<.22 ? 1 : this.x.p>.78 ? -1 : this.x.p<near.x ? -1 : 1;
+        this.refuge={side,until:now+.35};
+        x=near.x+side*.32/aspect;
+        y=Math.min(this.y.p,near.y-.06);
       }
       const bounds=flightBounds(this.scale,aspect,z);
       x=clamp(x,bounds.left,bounds.right);
       y=clamp(y,bounds.top,bounds.bottom);
+      if (near) this.hover={x,y};
     }
     const start={x:this.x.p,y:this.y.p};
     const bodySize=this.scale/Math.min(1,z,this.z.p);
@@ -538,7 +588,9 @@ export class Flight {
         patch=this.selected={...patch,x,y,slope:goal.slope};
       }
       if (next!==targetPoint) {
-        if (visit) this.pursuit=null;
+        // An intermediate visibility-graph waypoint is part of the route.
+        // Cancel only when the planner cannot take a step.
+        if (visit && next===start) this.pursuit=null;
         if (this.landed) {
           this.loseSupport(t,"route");
           this.blockUntil=Math.max(this.blockUntil,t+.36);
@@ -553,7 +605,10 @@ export class Flight {
       }
     }
     if (!this.landed) {
-      const rate=visit ? clamp(1.5/Math.max(.01,Math.hypot((x-this.x.p)*aspect,y-this.y.p)),2,6) : null;
+      // The critically damped response lags a moving goal by about 2/omega.
+      // Match the short forecast near the target and limit speed on long legs.
+      const remaining=Math.hypot((x-this.x.p)*aspect,y-this.y.p);
+      const rate=visit ? clamp(2.25/Math.max(.01,remaining),2.25,10) : null;
       settle(this.x, x, rate ?? 8.4, dt);
       settle(this.y, y, rate ?? 10, dt);
       settle(this.z, z, 8, dt);

@@ -68,6 +68,9 @@ export class Attention {
     this.nextGreeting = this.noticeAfter = now;
     this.investigateAfter=now+3;
     this.lastTarget=null;
+    this.clearAfter=-Infinity;
+    this.motionTrack=this.handTrack=null;
+    this.motionSerial=0;
     this.interests=new Map();
     this.experience=new Map();
     this.goals=new Goals(now);
@@ -216,6 +219,7 @@ export class Attention {
   }
 
   offer(id,p,kind,strength,t) {
+    if (this.interests.get(id)?.t>=t) return;
     if (!p || p.x<.03 || p.x>.97 || p.y<.06 || p.y>.95) return;
     if (p.seen!=null && p.seen!==t) return;
     const old=this.interests.get(id);
@@ -231,6 +235,37 @@ export class Attention {
       returned:localized ? p.returned : undefined,reliability:p.reliability,vx:p.vx,vy:p.vy,z,
       x:blend(p.x,old?.x),y:blend(p.y,old?.y),hits:same ? old.hits+1 : 1,
       since:same ? old.since : t,motion:same ? Math.min(1,d*10+.55*old.motion) : 0});
+  }
+
+  observeHand(point,t) {
+    if (!point || t<=this.handTrack?.t) return;
+    const old=this.handTrack;
+    const same=old && t-old.t<.24 && Math.hypot(point.x-old.x,point.y-old.y)<.22;
+    this.handTrack={...point,t,since:same ? old.since : t};
+    this.offer("hand",this.handTrack,"hand",.82,t);
+  }
+
+  observeMotion(space,spot,t,aspect) {
+    this.expire(t);
+    const near=q=>Math.hypot((q.x-spot.x)*aspect,q.y-spot.y);
+    // Corroborate existing evidence without refreshing its position or age.
+    const hand=this.handTrack;
+    const entity=space.activity.find(q=>t>=q.seen && t-q.seen<.28 &&
+      q.right-q.left<.65 && spot.x>=q.left-.035 && spot.x<=q.right+.035 &&
+      spot.y>=q.top-.06 && spot.y<=q.bottom+.06);
+    const owner=hand && t-hand.t<.16 && near(hand)<.2 ? "hand" :
+      entity ? "entity"+entity.id : null;
+    if (owner && this.interests.has(owner)) {
+      const p=this.interests.get(owner);
+      p.motion=Math.max(p.motion,spot.energy);
+      return;
+    }
+    const old=this.motionTrack;
+    const same=old && t-old.t<.19 && near(old)<.17;
+    const id=same ? old.id : "motion"+(++this.motionSerial);
+    const since=same ? old.since : t;
+    this.motionTrack={...spot,id,since,t};
+    this.offer(id,this.motionTrack,"movement",.68+.22*spot.energy,t);
   }
 
   observeObjects(space,t) {
@@ -249,8 +284,8 @@ export class Attention {
     const offer=(id,p,kind,strength)=>this.offer(id,p,kind,strength,t);
     const focus=space.focus(t);
     for (const p of space.snapshot(t)) offer("object"+p.id,p,focus?.id===p.id ? focus.item : "object",.62);
-    if (hands.length) offer("hand",hands[0][9],"hand",.68);
-    if (head) offer("company",{x:(head.left+head.right)/2,y:(head.top+head.bottom)/2},"company",.45);
+    if (hands.length) this.observeHand(hands[0][9],t);
+    if (head && t-(this.interests.get("company")?.t ?? -Infinity)>.16) offer("company",{x:(head.left+head.right)/2,y:(head.top+head.bottom)/2},"company",.66);
     if (spot?.energy>.09) offer("motion",spot,"movement",.35+.35*spot.energy);
     const groups=new Map();
     for (const [x,y] of world?.points || []) {
@@ -277,6 +312,11 @@ export class Attention {
     const age = now - flight.sampleTime;
     const person = flight.live && !(age >= 0 && age <= .1) ? null : flight.pose;
     if (!flight.motionSpot) this.spot = null;
+    // Pose and depth complete independently. Reuse each pose at most once.
+    this.expire(now);
+    if (person?.face && flight.sampleTime>(this.interests.get("company")?.t ?? -Infinity)) {
+      this.offer("company",person.face,"company",.74,flight.sampleTime);
+    }
     const hand = person?.hands.find(p => p.y < person.face.y + .1);
     const close = person?.hands.some(p => !flight.supportingWrist(p,now) && !flight.space.separated(p,now) &&
       Math.hypot((p.x-flight.x.p)*flight.aspect, p.y-flight.y.p+flight.scale*.4) < .17
@@ -301,16 +341,20 @@ export class Attention {
 
     if (this.inquiry && (close || now<flight.alertUntil || flight.command || flight.space.cover)) {
       this.inquiry=flight.pursuit=null;
-      this.nextInquiry=now+3;
+      this.nextInquiry=now+(close ? .85 : 3);
     }
     if (close || (lost && !flight.pursuit) || now < flight.alertUntil) {
       this.goals.reason="caution";
       if (close) flight.command = null;
-      if (now >= this.cautionUntil) {
+      // One approach is one interruption. The flight controller keeps
+      // extending its collision block while the hand is actually nearby.
+      const first=now>=(this.clearAfter ?? -Infinity);
+      if (first && now>=this.cautionUntil) {
         this.trust *= close ? .81 : .95;
         this.curiosity *= .65;
+        this.cautionUntil=now+(close ? .72 : 1.2+(1-this.trust));
       }
-      this.cautionUntil = now + 1.2 + (1 - this.trust);
+      this.clearAfter=now+.3;
       this.nextTrip = Math.max(this.nextTrip, now + (this.live ? 35 : 6));
       this.restUntil = now;
       this.spot = null;
