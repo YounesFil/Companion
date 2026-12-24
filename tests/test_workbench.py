@@ -10,8 +10,20 @@ import cv2
 import numpy as np
 
 from companion.capture import Camera
-from diagnostics.workbench import Workbench
+from diagnostics.workbench import Workbench, support_candidates
 from tests.fakes import stand_in
+
+
+class CandidateTests(unittest.TestCase):
+    def test_reserved_slot_requires_an_existing_nearby_candidate(self):
+        ranked = [dict(x=i/100, y=.7, depth=.6) for i in range(25)]
+        occupied = dict(x=.8, y=.7, depth=.6)
+        candidates = ranked + [occupied]
+        for header in (None, "bad", "0.8,0.7,nan", "0.8,0.7,0.2"):
+            self.assertEqual(support_candidates(candidates, header), ranked[:24])
+        result = support_candidates(candidates, "0.8,0.7,0.6")
+        self.assertEqual(result, ranked[:23] + [occupied])
+        self.assertEqual(candidates, ranked + [occupied])
 
 
 class LocalServerTests(unittest.TestCase):

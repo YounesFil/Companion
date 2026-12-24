@@ -74,6 +74,7 @@ export class Flight {
     if (this.landed) {
       this.lastRelease=reason;
       this.landed = false;
+      if (this.candidate) this.candidate.planted=false;
       this.contact = null;
       this.y.v = -.63;
       this.launchTime = now;
@@ -214,7 +215,9 @@ export class Flight {
   observeDesk(patch, stamp, now) {
     if (!this.live || stamp <= this.deskTime || stamp > now || now-stamp > deskLease) return;
     const previous = this.candidate;
-    const usable = patch && patch.confidence >= .6 && patch.width >= .13 &&
+    const supportValid = !patch?.revalidated || (previous?.planted &&
+      stamp-previous.observedAt<=(patch.localFit ? 1.2 : .35) && previous.x===patch.x && previous.y===patch.y);
+    const usable = supportValid && patch && patch.confidence >= .6 && patch.width >= .13 &&
       patch.height >= .08 && patch.x > .1 && patch.x < .9 &&
       patch.y >= .52 && patch.y <= .91 && Math.abs(patch.slope) < .4;
     const same = usable && previous && stamp-this.deskTime <= deskLease &&
@@ -225,7 +228,7 @@ export class Flight {
       if (this.contact === "desk") this.loseSupport(now,"planeLoss");
       this.desk = null;
       this.deskStart = stamp;
-      this.candidate = usable ? {...patch, kind:"desk", slope:patch.slope*this.aspect} : null;
+      this.candidate = usable && !patch.revalidated ? {...patch, observedAt:stamp, anchorDepth:patch.depth, anchorSlope:patch.slope, kind:"desk", slope:patch.slope*this.aspect} : null;
       return;
     }
     // Keep the original spot within the observed footprint while the plane
@@ -233,6 +236,11 @@ export class Flight {
     if (patch.site && previous.site===patch.site) {
       previous.x=track(previous.x,patch.x,.002/this.aspect,.1,true);
       previous.y=track(previous.y,patch.y,.002,.1,true);
+    }
+    if (!patch.revalidated) {
+      previous.observedAt=stamp;
+      previous.anchorDepth=patch.depth;
+      previous.anchorSlope=patch.slope;
     }
     previous.site=patch.site;
     previous.depth = patch.depth;
@@ -242,7 +250,16 @@ export class Flight {
     this.unstableSites=this.unstableSites.filter(p=>now-p.t<15);
     const failures=this.unstableSites.filter(p=>
       Math.hypot((p.x-previous.x)*this.aspect,p.y-previous.y)<.16).length;
-    if (stamp-this.deskStart >= .34+Math.min(3,failures)*.65) this.desk=previous;
+    const nearby=this.unstableSites.filter(p=>
+      Math.hypot((p.x-previous.x)*this.aspect,p.y-previous.y)<.38).length;
+    // Recent failed approaches indicate that ranked planes are changing
+    // across this view. Wait for stronger evidence at marginal sites.
+    const uncertainty=clamp((.8-patch.confidence)/.2,0,1);
+    const unstable=Math.min(1,this.unstableSites.length/2);
+    const required=.34+.65*Math.min(3,failures)+.18*Math.min(3,nearby);
+    if (stamp-this.deskStart >= required+unstable*uncertainty*.55) {
+      this.desk=previous;
+    }
   }
 
   point(x, y, now, manual=true) {
@@ -439,7 +456,12 @@ export class Flight {
     if (near || cover || this.command || this.mode!=="auto" || patch?.wrist ||
         now>this.pursuit?.until) this.pursuit=null;
     const visit=this.pursuit?.moving ? this.pursuit : null;
-    const ready = !visit && !cover && sure && this.mode === "auto" && !this.command && now > this.blockUntil;
+    const preparing=this.pursuit && !this.landed;
+    if (preparing && !visit) {
+      this.pursuit.hold ??= {x:this.x.p,y:this.y.p};
+      this.hover=this.pursuit.hold;
+    }
+    const ready = !preparing && !visit && !cover && sure && this.mode === "auto" && !this.command && now > this.blockUntil;
     let settled = ready && patch;
     const idle = {x: .5 + .29*Math.sin(.71*t), y: .38 + .15*Math.cos(.93*t)};
     const cursor = this.pointer?.until > now ? this.pointer : null;
@@ -542,12 +564,16 @@ export class Flight {
         this.x.v=this.y.v=0;
       }
       const dx = Math.abs(this.x.p - x);
-      if (settled && clearPath(start,patch,boxes) && dx < .018 && Math.abs(this.y.p-patch.y) < .019 &&
+      // An airborne approach can outlive the proposal that started it.
+      // Require a recent sample at the feet before committing weight.
+      const fresh=patch?.kind!=="desk" || now-this.deskTime<.28;
+      if (settled && fresh && clearPath(start,patch,boxes) && dx < .018 && Math.abs(this.y.p-patch.y) < .019 &&
           Math.abs(this.z.p-1) < .03 && Math.abs(this.y.v) < .2) {
         x=patch.x;
         y=patch.y;
         this.landed = true;
         this.contact = patch.kind;
+        if (this.contact==="desk" && this.candidate) this.candidate.planted=true;
         this.touchTime = now;
         this.learned=false;
         this.recover=null;

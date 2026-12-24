@@ -10,6 +10,7 @@ export class Goals {
     this.reasons=new Map();
     this.pauseUntil=start;
     this.reason="startup";
+    this.switchAfter=start;
   }
 
   begin() {
@@ -32,14 +33,23 @@ export class Goals {
 
   evaluate(m,f,p,t) {
     if (t-p.t>.35) return {reason:"stale"};
-    if (p.hits<3 || t-p.since<.30) return {reason:"evidence"};
+    const memory=m.experience.get(p.id);
+    const age=t-p.returned;
+    const moved=memory?.point && Math.hypot((p.x-memory.point.x)*f.aspect,p.y-memory.point.y)>.16;
+    const returning=age>=0 && age<2 && p.t>p.returned &&
+      ((!memory && p.motion>.18) || moved || (!memory?.reward && memory?.reason==="lost"));
+    const confirmed=returning && p.hits>=2 && p.t-p.since>=.14;
+    if (!confirmed && (p.hits<3 || t-p.since<.30)) return {reason:"evidence"};
     const goal=f.viewpoint(p,t);
     if (!goal) return {reason:"blocked"};
     const cost=distance(f,goal);
     const social=p.kind==="company" || p.kind==="hand";
     const affinity=social ? m.trust+m.habits.summon : m.habits.chase+m.habits.fly;
-    const memory=m.experience.get(p.id);
-    const familiarity=memory ? Math.exp(-(t-memory.t)/17)*(memory.reward ? .7 : 1) : 0;
+    // A lost view leaves an unresolved interest. Renew it after fresh
+    // confirmation without penalizing it like a completed inspection.
+    const interrupted=memory?.reason==="lost" && !memory.reward;
+    const familiarity=memory ? Math.exp(-(t-memory.t)/(interrupted ? 2 : 17))*
+      (moved ? .1 : interrupted ? .25 : memory.reward ? .7 : 1) : 0;
     const cue=m.advice?.action;
     const encouraged=(cue==="explore" && !social) || (cue==="approach" && social);
     const continuity=this.pending?.id===p.id && this.pending.since===p.since;
@@ -47,6 +57,7 @@ export class Goals {
       curiosity:m.curiosity*(.48+.32*p.motion),
       affinity:.32*affinity,
       movement:.32*p.motion,
+      recovery:confirmed ? (.28+.3*Number(interrupted))*(1-age/2) : 0,
       commitment:continuity ? .14 : 0,
       context:(encouraged ? .22 : 0)+m.bias(social ? "approach" : "explore",t),
       effort:-.34*cost-.3*(1-m.energy),
@@ -84,7 +95,8 @@ export class Goals {
     // The eye can follow a valuable observation before a trip is warranted.
     // Never let the glider's own gaze act like a user command.
     const sustained=p.hits>=4 && t-p.since>=.48;
-    const urgent=sustained && choice.utility>threshold+.5;
+    const urgent=(sustained && choice.utility>threshold+.5) ||
+      (choice.motives.recovery>0 && choice.utility>threshold+.2);
     const waiting=t<this.start+1.3 || t<this.pauseUntil ||
       (t<m.nextInquiry && !urgent) || (f.landed && t-f.touchTime<2);
     if (!waiting && (choice.cost<.13 || choice.cost>1.1) && t-this.pending.first>1.5) {
@@ -107,7 +119,9 @@ export class Goals {
 
   remember(m,id,t,reason,reward) {
     if (m.experience.size>=24) m.experience.delete(m.experience.keys().next().value);
-    m.experience.set(id,{t,reward:Number(reward),reason});
+    const p=m.interests.get(id);
+    const point=p && {x:p.x,y:p.y};
+    m.experience.set(id,{t,reward:Number(reward),reason,point});
   }
 
   finish(m,f,task,t,reason) {
@@ -122,17 +136,49 @@ export class Goals {
     return false;
   }
 
+  challenger(m,f,t,task,current) {
+    // Protect the initial approach and require a persistent advantage.
+    if (t<this.switchAfter || t-task.start<.85) return null;
+    const incumbent=this.evaluate(m,f,current,t);
+    const margin=task.arrived ? .12 : .35;
+    const floor=Math.max(.95,(incumbent.utility ?? .75)+margin);
+    let best=null;
+    for (const p of m.interests.values()) {
+      if (p.id===task.id) continue;
+      const choice=this.evaluate(m,f,p,t);
+      this.reasons.set(p.id,choice);
+      if (!choice.goal || choice.cost<.13 || choice.cost>1.1) continue;
+      if (choice.utility<=floor) {
+        choice.reason="commitment";
+        continue;
+      }
+      if (!best || choice.utility>best.utility) best={p,...choice};
+    }
+    if (!best) {
+      task.rival=null;
+      return null;
+    }
+    const {p}=best;
+    if (task.rival?.id!==p.id || task.rival.since!==p.since)
+      task.rival={id:p.id,since:p.since,first:t,seen:p.t};
+    this.reasons.get(p.id).reason="considering";
+    return t-task.rival.first>=.2 && p.t>task.rival.seen ? best : null;
+  }
+
+  startInquiry(m,f,t,{p,goal}) {
+    m.advice=null;
+    f.pursuit=m.inquiry={id:p.id,since:p.since,start:t,target:p,goal,until:t+6,
+      range:1+.14*m.random(),dwell:.7+m.curiosity*1.4};
+    m.express("Interested","Watching "+p.kind,"Something caught my eye.");
+    return true;
+  }
+
   update(m,f,t,resting) {
     const task=m.inquiry;
     if (!task) {
       const choice=this.select(m,f,t,resting);
       if (!choice || choice.watching) return Boolean(choice);
-      const {p,goal}=choice;
-      m.advice=null;
-      f.pursuit=m.inquiry={id:p.id,since:p.since,start:t,target:p,goal,until:t+6,
-        range:1+.14*m.random(),dwell:.7+m.curiosity*1.4};
-      m.express("Interested","Watching "+p.kind,"Something caught my eye.");
-      return true;
+      return this.startInquiry(m,f,t,choice);
     }
     this.reason="other goal";
     this.reasons.set(task.id,{reason:"engaged"});
@@ -141,6 +187,14 @@ export class Goals {
       (f.pursuit!==task && "interrupted") || (t>task.until && "timeout") ||
       (!p || t-p.t>=.58 || p.since!==task.since ? "lost" : null);
     if (stop) return this.finish(m,f,task,t,stop);
+    const better=this.challenger(m,f,t,task,p);
+    if (better) {
+      this.remember(m,task.id,t,"yielded",Boolean(task.arrived));
+      this.reasons.set(task.id,{reason:"yielded"});
+      this.switchAfter=t+2.5;
+      f.hover={x:f.x.p,y:f.y.p};
+      return this.startInquiry(m,f,t,better);
+    }
     const goal=f.viewpoint(p,t,task.goal);
     if (!goal) return this.finish(m,f,task,t,"blocked");
     task.goal=goal;

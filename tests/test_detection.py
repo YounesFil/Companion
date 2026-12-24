@@ -2,10 +2,20 @@ import unittest
 
 import numpy as np
 
-from companion.detection import GRID, LABELS, decode
+from companion.detection import GRID, LABELS, appearance, decode
 
 
 class DetectionTests(unittest.TestCase):
+    def test_appearance_uses_interior_and_excludes_tiny_crops(self):
+        rgb = np.zeros((20, 20, 3), dtype=np.uint8)
+        box = dict(left=0, top=0, right=1, bottom=1)
+        rgb[4:16, 4:16, 0] = 255
+        signature = appearance(rgb, box)
+        self.assertEqual(len(signature), 64)
+        self.assertEqual(signature[48], 1)
+        self.assertEqual(sum(signature), 1)
+        self.assertIsNone(appearance(rgb[:2, :2], box))
+
     def test_letterbox_and_per_category_suppression(self):
         rows = np.zeros((len(GRID), 85), np.float32)
         for i, name in enumerate(["cup", "cup", "bottle", "person"]):

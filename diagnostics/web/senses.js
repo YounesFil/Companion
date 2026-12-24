@@ -330,6 +330,7 @@ export class Senses {
     const reference=this.current;
     const pending=this.pending;
     const temporal=this.temporal && route==="depth";
+    const support=route==="depth" && this.flight.contact==="desk" && this.flight.candidate;
     const prompt=temporal ? promptFor(this.flight.space,stamp-this.handStamp<.135 ? this.hands : [],stamp) : "";
     pending.add(route);
     try {
@@ -337,6 +338,7 @@ export class Senses {
         method:"POST",body:frame.data,cache:"no-store",
         headers:{"Content-Type":"application/octet-stream","X-Companion":this.token,
           "X-Width":String(frame.width),"X-Height":String(frame.height),
+          ...(support ? {"X-Footprint":[support.x,support.y,support.depth].join(",")} : {}),
           ...(temporal ? {"X-View":this.viewId,"X-Prompt":prompt} : {})},
         signal:AbortSignal.any([signal,AbortSignal.timeout(temporal ? 90000 : 6000)]),
       });

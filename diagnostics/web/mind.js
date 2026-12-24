@@ -224,7 +224,11 @@ export class Attention {
     const alpha=p.label ? .78 : .48;
     const blend=(value,prior)=>same ? prior+alpha*(value-prior) : value;
     const z=Number.isFinite(p.z) && Number.isFinite(old?.z) && same ? .6*old.z+.4*p.z : p.z;
-    this.interests.set(id,{id,kind,t,strength,trackStart:p.since,vx:p.vx,vy:p.vy,z,
+    // A frame-spanning box has a center determined by cropping. Its
+    // reappearance is weak evidence of an object returning to this place.
+    const localized=p.right-p.left<.85 && p.bottom-p.top<.85;
+    this.interests.set(id,{id,kind,t,strength,trackStart:p.since,
+      returned:localized ? p.returned : undefined,reliability:p.reliability,vx:p.vx,vy:p.vy,z,
       x:blend(p.x,old?.x),y:blend(p.y,old?.y),hits:same ? old.hits+1 : 1,
       since:same ? old.since : t,motion:same ? Math.min(1,d*10+.55*old.motion) : 0});
   }

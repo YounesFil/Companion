@@ -1,14 +1,10 @@
 # Companion
 
-A local augmented reality experiment with a small, articulated glider that shares a live webcam view. The glider can rest, choose a target to inspect, approach it and change course when it disappears. Its perception comes from a single RGB camera.
+Companion is a Windows webcam prototype. It draws an articulated 3D glider over live video and estimates where the character can perch. I built it to explore how much contact, occlusion and movement I could infer from one RGB camera.
 
-**Research prototype for Windows x64.** The baseline uses a Python loopback server, browser tracking and a Three.js renderer. Optional CUDA experiments add video segmentation, scene reconstruction and local visual reasoning.
+The browser tracks the person and renders the glider with Three.js. A local Python server runs image analysis. The controller scores possible actions using movement, recent observations and travel distance. Pretrained models supply visual cues. The flight policy is written in JavaScript.
 
-## What to try
-
-1. Start on the island and click a point to guide the glider. This works without camera access.
-2. Start the camera and leave perching on Automatic. Move a hand slowly across the scene and watch how the glider chooses where to look or land.
-3. In the experimental hybrid build, open **3D room view** and rotate the reconstruction. The gold point marks a possible landing site. Its position must still agree with a visible surface before touchdown.
+**Current limitations.** The character can hover for long periods, lose its perch during movement and appear on the wrong side of a hand. Depth is relative. The optional 3D view shows sparse estimates from recent frames. It cannot tell whether an unseen surface is still there.
 
 ## Run the baseline
 
@@ -25,21 +21,23 @@ py -3.12 -m venv ..\.venv
 
 Setup downloads browser dependencies and pretrained models. The application processes video locally. Camera access starts with the user's action. See [privacy and retention](PRIVACY.md) and the [setup and diagnostics guide](GUIDE.md).
 
+Start on the island and click to guide the glider without opening the camera. To try tracking, choose **Start camera** and leave perching on **Automatic**. A shoulder and the space beside it should be visible. Use **Stop camera** to release the input.
+
 ## How it works
 
 | Component | Responsibility |
 | --- | --- |
 | [Capture](companion/capture.py) and [browser input](diagnostics/web/portrait.js) | Timestamp frames, track poses and match local clothing features |
-| [Spatial memory](companion/world.py) | Track a bounded set of 3D landmarks and check reprojection against image motion |
-| [Attention](diagnostics/web/mind.js) | Rank observed targets by movement, novelty, energy, familiarity and travel cost |
+| [Optional spatial tracking](companion/world.py) | Track a bounded set of 3D landmarks and check reprojection against image motion |
+| [Attention](diagnostics/web/mind.js) and [goal selection](diagnostics/web/goals.js) | Rank observed targets by movement, novelty, energy, familiarity and travel cost |
 | [Flight](diagnostics/web/flight.js) | Check clearance, choose reachable viewpoints and manage contact |
 | [Rendering](diagnostics/web/habitat.js) | Draw the glider, adapt its appearance and composite the scene |
 
-## What the experiments showed
+## Evaluation
 
-On an RTX 4080 Laptop GPU, the 294-pixel-wide StreamVGGT adapter took 76–90 ms per update at the median across three public video clips. The renderer runs separately. On a camera-pan sequence, checking the estimated pose against tracked image features reduced median reprojection error from 14.62 to 3.15 pixels at an equivalent 720p height. Some features overlap the fitting inputs, so this is a tracking diagnostic, not an independent accuracy score.
+I use two types of replay. [Browser replay](tests/video_replay.py) feeds video through the application and measures rendering, tracking and contact. [Decision replay](tests/decision_replay.mjs) gives the controller the same recorded model outputs and a fixed random seed to isolate changes in behavior.
 
-The faster video depth backend remains useful. Reconstruction can introduce drift in a stationary view, and moving hands can interrupt contact. Depth is relative, hidden surfaces are uncertain and the current behavior policy uses designed drives and bounded scene memory. The project uses pretrained models. It does not train a general agent.
+In one 55-second Chrome run on the VOT2018 cat1 sequence with the hybrid backend and an RTX 4080 Laptop GPU, the page averaged 52 frames per second. The controller reported seven departures from surfaces and about 16 seconds of slow movement in the air. The video has no labels for safe landing sites. These measurements describe controller behavior. They cannot establish that a landing looked convincing or measure camera-to-display delay.
 
 ## Tests
 

@@ -16,6 +16,8 @@ The server uses local HTTP, host and origin checks, a page capability and no-sto
 
 Review [camera acquisition](diagnostics/web/portrait.js), [sampling](diagnostics/web/senses.js), [server](diagnostics/workbench.py), [GPU helper](companion/reviewer.py) and [persistence](diagnostics/web/stage.js).
 
+While the creature is on a surface, depth requests include the normalized position and relative depth of its current footprint in the local X-Footprint header. The server can reserve a result slot for a nearby measured patch. The browser keeps the last inspected position with short-lived goal outcomes in scene memory. These values are excluded from saved interaction history.
+
 The spatial controller keeps region bounds and temporary IDs in browser memory for association across frames. It excludes observations older than two seconds from matching. Camera cuts and session resets discard the map. The interaction history does not store these regions or Hide requests.
 
 The experimental service on port 8766 also receives a temporary view identifier and one normalized hand, object or head region along with the reduced camera frame over loopback. Its streaming depth and segmentation features are held in process memory. A new view or a two-second idle timer invalidates history after any active inference. Model weights and reserved GPU allocations may remain until the service exits. No visual history is written to disk by this service. Browser permissions and preferences are per origin.
@@ -28,4 +30,4 @@ The experimental hybrid preview on 8767 uses the same local image and hand input
 
 The public playback server on 18771 has its own process and no physical camera driver. It disables browser camera and microphone permissions. Its clip selector plays local test fixtures only. Close playback before switching to live video to avoid GPU contention.
 
-With optional YOLOX weights present, the temporal and spatial previews also send a reduced raw frame to the local /objects endpoint at most once per 160 ms of input. The local detector returns bounding boxes, categories and confidence scores. Person detections are discarded. Transient category and motion tracks are held in browser memory. They are excluded from saved preferences. This detector does not require an external service.
+With optional YOLOX weights present, the temporal and spatial previews also send a reduced raw frame to the local /objects endpoint at most once per 160 ms of input. The local detector returns bounding boxes, categories, confidence scores and coarse colour histograms of object interiors. Histograms help match returning objects across gaps shorter than two seconds. Person detections are discarded. Transient category and motion tracks are held in browser memory. They are excluded from saved preferences. This detector does not require an external service.

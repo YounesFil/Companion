@@ -61,6 +61,19 @@ def decode(prediction, width, height):
     return sorted(objects, key=lambda p: -p["confidence"])[:10]
 
 
+def appearance(rgb, box):
+    """Square-root colour histogram from the inner 60% of a detection."""
+    h, w = rgb.shape[:2]
+    x, y = box["left"], box["top"]
+    dx, dy = box["right"] - x, box["bottom"] - y
+    crop = rgb[int((y + .2*dy)*h):int((y + .8*dy)*h),
+               int((x + .2*dx)*w):int((x + .8*dx)*w)]
+    if crop.size < 48:
+        return None
+    hist = cv2.calcHist([crop], [0, 1, 2], None, [4, 4, 4], [0, 256]*3)
+    return np.sqrt(hist.ravel() / hist.sum()).round(4).tolist()
+
+
 class Detector:
     def __init__(self):
         if hashlib.sha256(MODEL.read_bytes()).hexdigest() != DIGEST:
@@ -87,4 +100,7 @@ class Detector:
         padded[:h, :w] = cv2.resize(rgb, (w, h))
         tensor = cv2.dnn.blobFromImage(padded)
         output = self.session.run(None, {self.input: tensor})[0]
-        return decode(output[0], w, h)
+        objects = decode(output[0], w, h)
+        for box in objects:
+            box["appearance"] = appearance(rgb, box)
+        return objects

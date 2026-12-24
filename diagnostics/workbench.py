@@ -28,6 +28,27 @@ from .inspection import CACHE
 from .motion import COUNT, FPS, RADIUS, SCENES, state_at
 from .studio import Studio, chart, depth_colors
 
+def support_candidates(candidates, footprint):
+    """Reserve one response slot for an observed plane near the occupied point."""
+    ranked = candidates[:24]
+    if not footprint or len(candidates) <= 24:
+        return ranked
+    try:
+        x, y, depth = map(float, footprint.split(","))
+    except ValueError:
+        return ranked
+    if not all(0 <= v <= 1 for v in (x, y, depth)):
+        return ranked
+
+    def distance(p):
+        return (p["x"] - x)**2 + (p["y"] - y)**2 + (p["depth"] - depth)**2
+
+    nearest = min(candidates, key=distance)
+    if distance(nearest) < .05**2 and nearest not in ranked:
+        ranked[-1] = nearest
+    return ranked
+
+
 WEB = Path(__file__).with_name("web")
 STATIC = {
     "index.html": "text/html; charset=utf-8",
@@ -332,7 +353,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/interpret":
                 return self.result(subject=result)
             depth, candidates, *layers = result
-            patches = [{k: round(v, 5) for k, v in p.items()} for p in candidates[:24]]
+            ranked = support_candidates(candidates, self.headers.get("X-Footprint"))
+            patches = [{k: round(v, 5) for k, v in p.items()} for p in ranked]
             header = dict(width=depth.shape[1], height=depth.shape[0], patches=patches)
             if self.path == "/temporal" and hasattr(type(model), "diagnostics"):
                 header["world"] = model.diagnostics()

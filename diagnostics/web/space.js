@@ -1,7 +1,7 @@
-import {associate,center,rangeFor} from "./tracks.js";
+import {associate,center,rangeFor,recover,consolidate} from "./tracks.js";
 import {contains} from "./layers.js";
 // All coordinates are unmirrored. Nearness is an ordinal per-frame cue.
-// Only geometry and short-lived IDs survive between depth samples.
+// Geometry, object colour signatures and short-lived IDs survive between depth samples.
 const clamp = (x,a,b) => Math.max(a,Math.min(b,x));
 const inside = (p,b) => p.x>b.left && p.x<b.right && p.y>b.top && p.y<b.bottom;
 const distance = (a,b,aspect) => Math.hypot((a.x-b.x)*aspect,a.y-b.y);
@@ -99,10 +99,13 @@ export class Space {
   observeActivity(boxes,stamp,aspect,depth,plane) {
     if (stamp<=this.activityStamp) return;
     this.activityStamp=stamp;
+    boxes=consolidate(boxes);
     // Brief misses can preserve identity, never visibility. Current observations
     // take priority over unmatched predictions of the same category.
-    const previous=[...this.activity,...this.dormant].filter(p=>stamp-p.seen<.55);
-    const pairs=associate(this.activity,boxes,stamp,aspect);
+    const previous=[...this.activity,...this.dormant].filter(p=>stamp-p.seen<2);
+    const active=this.activity.filter(p=>stamp-p.seen<.55);
+    const pairs=associate(active,boxes,stamp,aspect);
+    for (const [box,pair] of pairs) if (!pair.continuous) pairs.delete(box);
     const missed=boxes.filter(box=>!pairs.has(box));
     const history=this.dormant.filter(p=>stamp-p.seen<.55);
     for (const [box,pair] of associate(history,missed,stamp,aspect)) {
@@ -110,8 +113,12 @@ export class Space {
           history.filter(p=>p.label===box.label).length===1 &&
           boxes.filter(p=>p.label===box.label).length===1) pairs.set(box,pair);
     }
+    const assigned=new Set([...pairs.values()].map(pair=>pair.old));
+    const lost=previous.filter(p=>!assigned.has(p));
+    const newBoxes=boxes.filter(box=>!pairs.has(box));
+    for (const [box,pair] of recover(lost,newBoxes,stamp,aspect)) pairs.set(box,pair);
     this.activity=boxes.map(box=>{
-      const {old,continuous,vx=0,vy=0}=pairs.get(box) || {};
+      const {old,continuous,reliability=0,vx=0,vy=0}=pairs.get(box) || {};
       const p=center(box);
       let z;
       if (depth && Math.abs(stamp-depth.stamp)<.18) {
@@ -119,7 +126,13 @@ export class Space {
         const value=data[Math.floor(p.y*height)*width+Math.floor(p.x*width)];
         z=rangeFor(value,plane);
       }
-      return {...box,...p,id:continuous ? old.id : this.nextId++,seen:stamp,
+      const reappeared=old && old.seen-old.since>=.3 && (!continuous || this.dormant.includes(old));
+      const returned=reappeared ? stamp : old?.returned;
+      // Co-observed alternatives can disappear for a frame during a label flip.
+      const aliases=new Map(continuous ? old.aliases : []);
+      for (const [name,time] of aliases) if (stamp-time>.5) aliases.delete(name);
+      for (const label of box.labels) aliases.set(label,stamp);
+      return {...box,...p,aliases,returned,id:old?.id ?? this.nextId++,seen:stamp,reliability,
         since:continuous ? old.since : stamp,vx,vy,z};
     });
     this.dormant=previous.filter(p=>!this.activity.some(q=>q.id===p.id)).slice(0,12);

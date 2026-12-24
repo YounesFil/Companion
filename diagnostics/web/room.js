@@ -8,9 +8,38 @@ function sample(map, x, y) {
   return map.data[u+map.width*v];
 }
 
+// Fit z = center + ax + by on the actual footprint. A coherent local
+// plane can remain visible when higher ranked proposals fill the response.
+function fitFootprint(p,map) {
+  const cx=Math.floor(p.x*map.width),cy=Math.floor(p.y*map.height);
+  const rx=Math.round(.04*map.width),ry=Math.round(.04*map.height);
+  if (rx<2 || ry<2 || cx<rx || cy<ry || cx+rx>=map.width || cy+ry>=map.height) return null;
+  let total=0,xx=0,yy=0,xz=0,yz=0;
+  const at=(x,y)=>map.data[(cy+y)*map.width+cx+x];
+  for (let y=-ry;y<=ry;y++) for (let x=-rx;x<=rx;x++) {
+    const z=at(x,y);
+    total+=z;
+    xx+=x*x;
+    yy+=y*y;
+    xz+=x*z;
+    yz+=y*z;
+  }
+  const n=(2*rx+1)*(2*ry+1),center=total/n,a=xz/xx,b=yz/yy;
+  if (b*2*ry<10 || Math.abs(a/b)>.38 || Math.abs(a/b+p.anchorSlope)>.2 ||
+      Math.abs(center/255-p.anchorDepth)>.055 || Math.abs(center/255-p.depth)>.045) return null;
+  let error=0;
+  for (let y=-ry;y<=ry;y++) for (let x=-rx;x<=rx;x++) {
+    const residual=Math.abs(at(x,y)-center-a*x-b*y);
+    if (residual>9) return null;
+    error+=residual*residual;
+  }
+  if (error/n>8 || Math.abs(at(0,0)-center)>5) return null;
+  return {...p,depth:center/255,slope:-a/b,revalidated:true,localFit:true};
+}
+
 // A ranked search can move to a neighboring grid cell while the original
 // point still lies on the same plane. Revalidate that point against fresh
-// depth before moving the feet. Never continue from an empty proposal set.
+// depth before moving the feet. A missing proposal requires an independent local plane fit.
 export function selectPatch(patches, prior, person, hands, depth) {
   const clear = patches.filter(d => clearFootprint(d,person,hands));
   const tracked=prior?.site && clear.find(p=>p.site===prior.site);
@@ -22,17 +51,26 @@ export function selectPatch(patches, prior, person, hands, depth) {
   if (prior && depth && clearFootprint(prior,person,hands)) {
     const neighbor=clear.find(p=>Math.abs(p.x-prior.x)<p.width*.4 &&
       Math.abs(p.y-prior.y)<p.height*.4 && Math.abs(prior.depth-p.depth)<.1);
-    if (neighbor) {
+    const age=depth.stamp-prior.observedAt;
+    const bridge=age>0 && age<=.35 && prior.planted;
+    if (!neighbor && patches.length>=24 && prior.planted && age>0 && age<=1.2 && Number.isFinite(prior.anchorDepth)) {
+      const fit=fitFootprint(prior,depth);
+      if (fit) return fit;
+    }
+    if (neighbor || bridge) {
       const z=sample(depth,prior.x,prior.y);
-      const slope=neighbor.slope*depth.width/depth.height;
+      const slope=neighbor ? neighbor.slope*depth.width/depth.height : prior.slope;
       const dz=sample(depth,prior.x,prior.y+.04)-sample(depth,prior.x,prior.y-.04);
       let error=0;
       for (const dx of [-.04,0,.04]) for (const dy of [-.04,0,.04]) {
         const predicted=z+dz*(dy-slope*dx)/.08;
         error=Math.max(error,Math.abs(sample(depth,prior.x+dx,prior.y+dy)-predicted));
       }
-      if (dz>=9 && error<9 && Math.abs(z/255-prior.depth)<.08)
+      const drift=Math.abs(z/255-prior.depth);
+      if (neighbor && dz>=9 && error<9 && drift<.08)
         return {...neighbor,site:undefined,x:prior.x,y:prior.y,depth:z/255};
+      if (!neighbor && dz>=9 && error<6 && drift<.045)
+        return {...prior,slope:slope*depth.height/depth.width,depth:z/255,revalidated:true};
     }
   }
   return clear[0] || null;
