@@ -1,3 +1,4 @@
+import {predict} from "./tracks.js";
 import {Supports} from "./affordance.js";
 import {Space, steer, clearPath} from "./space.js";
 
@@ -6,6 +7,10 @@ import {Space, steer, clearPath} from "./space.js";
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
 const blend = (a, b, rate, dt) => a + (b - a) * (1 - Math.exp(-rate * dt));
 const ageLimit = 0.1;
+function flightBounds(size,aspect,z) {
+  const margin=Math.min(.36,.56*size/(aspect*z));
+  return {left:margin,right:1-margin,top:size/z+.04,bottom:.86};
+}
 const shoulderSize=(span,aspect)=>clamp((span ?? .5)*aspect*.29,.08,.32);
 const deskLease = .58;
 const duration = 1.3;
@@ -41,6 +46,7 @@ export class Flight {
     this.scan=null;
     this.confirmation=null;
     this.sites=new Map();
+    this.unstableSites=[];
     this.recover=null;
     this.hover = {x:.76,y:.51};
     this.aspect = 16/9;
@@ -78,7 +84,13 @@ export class Flight {
     if (this.contact==="shoulder" && this.selected) {
       this.recover={id:this.selected.id,x:this.x.p,y:this.y.p,until:now+1.05};
     }
-    if (this.landed && now-this.touchTime<2) this.supports.record(this.selected,false,now);
+    if (this.landed && now-this.touchTime<2) {
+      this.supports.record(this.selected,false,now);
+      if (this.contact==="desk" && this.selected) {
+        const {x,y}=this.selected;
+        this.unstableSites=[...this.unstableSites.slice(-7),{x,y,t:now}];
+      }
+    }
     // Drop the contact immediately. A missed sample gives no evidence for a
     // launch impulse or a trip back across the room to the initial station.
     this.hover={x:this.x.p,y:clamp(this.y.p-.065,.33,.83)};
@@ -225,11 +237,16 @@ export class Flight {
     previous.site=patch.site;
     previous.depth = patch.depth;
     previous.slope = .85*previous.slope + .15*patch.slope*this.aspect;
-    if (stamp-this.deskStart >= .34) this.desk = previous;
+    // A single available surface can win every ranking. After short failed
+    // contacts, require longer continuous evidence at that location.
+    this.unstableSites=this.unstableSites.filter(p=>now-p.t<15);
+    const failures=this.unstableSites.filter(p=>
+      Math.hypot((p.x-previous.x)*this.aspect,p.y-previous.y)<.16).length;
+    if (stamp-this.deskStart >= .34+Math.min(3,failures)*.65) this.desk=previous;
   }
 
-  point(x, y, now) {
-    this.pointer = {x, y, until: now + 1.6};
+  point(x, y, now, manual=true) {
+    this.pointer = {x, y, manual, until: now + 1.6};
   }
 
   coverOption(t) {
@@ -299,13 +316,17 @@ export class Flight {
     const size=this.scale, aspect=this.aspect;
     const start={x:this.x.p,y:this.y.p};
     const distance=(p,q)=>Math.hypot((p.x-q.x)*aspect,p.y-q.y);
-    const boxes=this.space.barriers(t,size*1.1,aspect);
-    const r=Math.max(.23,size*1.12);
+    const aim=predict(target,t-(target.t ?? t)+.18);
+    const z=Number.isFinite(target.z) ? clamp(target.z,.78,1.32) : prior?.z;
+    const nearest=Math.min(1,z ?? 1,this.z.p);
+    const boxes=this.space.barriers(t,size*1.1/nearest,aspect);
+    const bounds=flightBounds(size,aspect,z ?? 1);
+    const r=Math.max(.23,size*1.12)/nearest;
     let best=null, cost=Infinity;
     for (let i=0;i<16;i++) {
       const a=i*Math.PI/8;
-      const q={x:target.x+r*Math.cos(a)/aspect,y:target.y+r*Math.sin(a)+size*.44};
-      if (q.y<size+.04 || q.y>.88 || Math.min(q.x,1-q.x)<size*.65/aspect ||
+      const q={x:aim.x+r*Math.cos(a)/aspect,y:aim.y+r*Math.sin(a)+size*.44,z};
+      if (q.y<bounds.top || q.y>bounds.bottom || q.x<bounds.left || q.x>bounds.right ||
           boxes.some(b=>q.x>b.left && q.x<b.right && q.y>b.top && q.y<b.bottom) ||
           !clearPath(start,q,boxes)) continue;
       const travel=distance(start,q);
@@ -346,7 +367,7 @@ export class Flight {
         this.scan={start:t+.38,duration,from,to:best.p};
         this.scoutAt=t+.38+duration+1.7+2*(1-this.drives.curiosity);
         this.visits=[...(this.visits || []).slice(-3),best.p];
-        if (!(this.pointer?.until>t)) this.point(best.p.x,best.p.y,t);
+        if (!(this.pointer?.until>t)) this.point(best.p.x,best.p.y,t,false);
       }
     }
     if (!this.scan) return 1;
@@ -452,7 +473,7 @@ export class Flight {
       } else if (visit) {
         x=visit.goal.x;
         y=visit.goal.y;
-        z=visit.range;
+        z=visit.goal.z ?? visit.range;
         patch=null;
       } else if (this.command?.kind === "summon") {
         x = .5;
@@ -472,9 +493,9 @@ export class Flight {
         x = this.x.p + (this.x.p < near.x ? -.22 : .22);
         y = this.y.p - .18;
       }
-      const margin = Math.min(.36, .56*this.scale / (aspect*z));
-      x = clamp(x, margin, 1-margin);
-      y = clamp(y, this.scale/z+.04, .86);
+      const bounds=flightBounds(this.scale,aspect,z);
+      x=clamp(x,bounds.left,bounds.right);
+      y=clamp(y,bounds.top,bounds.bottom);
     }
     const start={x:this.x.p,y:this.y.p};
     const bodySize=this.scale/Math.min(1,z,this.z.p);

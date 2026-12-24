@@ -138,7 +138,7 @@ export class Senses {
     this.controller?.abort();
     this.controller=new AbortController();
     this.pending=new Set();
-    this.last={depth:-Infinity, interpret:-Infinity, hands:-Infinity, light:-Infinity};
+    this.last={objects:-Infinity,depth:-Infinity, interpret:-Infinity, hands:-Infinity, light:-Infinity};
     this.handStamp=this.personStamp=this.previousHandStamp=-Infinity;
     this.previousHands=[];
     this.current=this.source=this.blockedSince=this.suspect=null;
@@ -160,6 +160,7 @@ export class Senses {
     this.reset();
     this.budget=new AnalysisBudget(clock());
     this.temporal=Boolean(document.querySelector('meta[name="temporal"]'));
+    this.objects=Boolean(document.querySelector('meta[name="objects"]'));
     this.viewId=crypto.randomUUID();
     if (this.temporal) this.report("depth","Starting GPU depth");
     this.flight=flight;
@@ -274,6 +275,7 @@ export class Senses {
         this.flight.space.clear();
         this.flight.scan=this.flight.scoutAt=this.flight.visits=null;
         this.flight.sites.clear();
+        this.flight.unstableSites=[];
         this.flight.recover=this.flight.pursuit=null;
         this.flight.supports.clear();
         this.frames=[];
@@ -301,6 +303,12 @@ export class Senses {
       this.worker.postMessage({bitmap,stamp:ms,refine},[bitmap]);
     }
     let frame;
+    if (this.objects && !this.pending.has("objects") && t-this.last.objects>=.16 &&
+        t-this.budget.start>.5) {
+      this.last.objects=t;
+      frame=sample(this.input,source);
+      this.run("objects",frame,t);
+    }
     for (const route of ["depth","interpret"]) {
       if (route==="interpret" && !this.fallback) continue;
       const minimum=route==="depth" ? .36 : 8;
@@ -334,6 +342,15 @@ export class Senses {
       });
       if (signal.aborted || response.status===429) return;
       if (!response.ok) throw Error("Model unavailable");
+      if (route==="objects") {
+        const {objects}=await response.json();
+        if (signal.aborted || clock()-stamp>.32) return;
+        const plane=this.depth ? flightPlane(this.depth,{landed:false},this.flight.pose?.face,
+          this.flight.span || .38,this.aspect,this.person) : 143;
+        this.flight.space.observeActivity(objects,stamp,this.aspect,this.depth,plane);
+        this.attention.observeObjects(this.flight.space,stamp);
+        return;
+      }
       if (route==="depth") {
         const info=JSON.parse(response.headers.get("X-Depth"));
         const bytes=new Uint8Array(await response.arrayBuffer());
@@ -344,8 +361,10 @@ export class Senses {
         const hands=now-this.handStamp<.135 ? this.hands : [];
         const space=this.flight.space;
         const head=now-space.headStamp<.42 ? space.head : null;
-        space.update(foreground(this.depth,person,hands,head),stamp,this.aspect);
-        this.attention.observeScene(space,info.world,stamp,hands,this.flight.motionSpot,head);
+        const plane=flightPlane(this.depth,{landed:false},this.flight.pose?.face,
+          this.flight.span || .38,this.aspect,person);
+        space.update(foreground(this.depth,person,hands,head,plane),stamp,this.aspect);
+        this.attention.observeScene(space,info.world,stamp,hands,this.objects ? null : this.flight.motionSpot,head);
         const desk=selectPatch(info.patches,this.flight.candidate,person,hands,this.depth);
         this.flight.observeDesk(desk,stamp,now);
         this.preview(this.depth,desk);
@@ -366,7 +385,10 @@ export class Senses {
       }
     } catch {
       if (!signal.aborted) {
-        if (temporal) {
+        if (route==="objects") {
+          this.objects=false;
+          this.report("interpret","Object tracking unavailable");
+        } else if (temporal) {
           this.temporal=false;
           this.report(route,"GPU depth unavailable · switching to CPU");
         } else {

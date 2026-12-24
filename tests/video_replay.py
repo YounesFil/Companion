@@ -114,7 +114,7 @@ def server(port, old, gpu, shared=None, world=False, hybrid=False):
                 host.inference = {}
 
 
-def run(host, clip):
+def run(host, clip, timeout=42):
     host.finished.clear()
     with tempfile.TemporaryDirectory(dir=CACHE, ignore_cleanup_errors=True) as folder:
         browser = subprocess.Popen([str(CHROME), "--headless=new", "--no-first-run",
@@ -124,7 +124,7 @@ def run(host, clip):
             host.url+"/?clip="+clip+"&bench=1"], creationflags=subprocess.CREATE_NO_WINDOW,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            if not host.finished.wait(42):
+            if not host.finished.wait(timeout):
                 raise TimeoutError(f"No metrics for {clip}, exit {browser.poll()}")
             print(clip, json.dumps(host.metrics), flush=True)
         finally:

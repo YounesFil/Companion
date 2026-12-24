@@ -1,12 +1,12 @@
+import {associate,center,rangeFor} from "./tracks.js";
 import {contains} from "./layers.js";
 // All coordinates are unmirrored. Nearness is an ordinal per-frame cue.
 // Only geometry and short-lived IDs survive between depth samples.
 const clamp = (x,a,b) => Math.max(a,Math.min(b,x));
-const center = b => ({x:(b.left+b.right)/2,y:(b.top+b.bottom)/2});
 const inside = (p,b) => p.x>b.left && p.x<b.right && p.y>b.top && p.y<b.bottom;
 const distance = (a,b,aspect) => Math.hypot((a.x-b.x)*aspect,a.y-b.y);
 
-export function foreground(depth, person, hands, head) {
+export function foreground(depth, person, hands, head, plane=143) {
   const {width:w,height:h,data}=depth;
   const open=new Uint8Array(data.length);
   for (let i=0;i<data.length;i++) {
@@ -20,7 +20,7 @@ export function foreground(depth, person, hands, head) {
   const boxes=[], queue=new Int32Array(data.length);
   for (let i=0;i<open.length;i++) {
     if (!open[i]) continue;
-    let n=0, l=w,r=0,t=h,b=0;
+    let total=0,n=0, l=w,r=0,t=h,b=0;
     function visit(j) {
       if (open[j]) {
         open[j]=0;
@@ -30,6 +30,7 @@ export function foreground(depth, person, hands, head) {
     visit(i);
     for (let k=0;k<n;k++) {
       const j=queue[k], x=j%w, y=Math.floor(j/w);
+      total+=data[j];
       l=Math.min(l,x); r=Math.max(r,x);
       t=Math.min(t,y); b=Math.max(b,y);
       if (x) visit(j-1);
@@ -40,7 +41,7 @@ export function foreground(depth, person, hands, head) {
     const width=(r-l+1)/w, height=(b-t+1)/h;
     if (width<.035 || height<.07 || width>.52 || width*height>.32 ||
         n<.5*(r-l+1)*(b-t+1)) continue;
-    boxes.push({left:l/w,right:(r+1)/w,top:t/h,bottom:(b+1)/h,area:n});
+    boxes.push({left:l/w,right:(r+1)/w,top:t/h,bottom:(b+1)/h,area:n,z:rangeFor(total/n,plane)});
   }
   return boxes.sort((a,b)=>b.area-a.area).slice(0,8);
 }
@@ -56,6 +57,9 @@ export class Space {
     this.palmTrail=[];
     this.waveTime=-Infinity;
     this.objects=[];
+    this.activity=[];
+    this.dormant=[];
+    this.activityStamp=-Infinity;
     this.head=null;
     this.stamp=this.headStamp=-Infinity;
     this.cover=null;
@@ -72,27 +76,53 @@ export class Space {
     this.stamp=stamp;
     const unused=new Set(this.objects.filter(o=>stamp-o.seen<2));
     const current=[];
+    const matches=associate(unused,boxes,stamp,aspect);
     for (const box of boxes) {
-      let match, best=.22;
-      for (const old of unused) {
-        const d=distance(center(old),center(box),aspect);
-        const cost=d+.4*Math.abs(old.bottom-old.top-box.bottom+box.top)
-          +.4*aspect*Math.abs(old.right-old.left-box.right+box.left);
-        if (cost<best) { best=cost; match=old; }
-      }
+      const {old:match,continuous,still,vx=0,vy=0}=matches.get(box) || {};
       unused.delete(match);
-      const steady=match && best<.038 && stamp-match.seen<.6;
-      const recent=match && stamp-match.seen<.6;
-      const track={...box,id:match?.id ?? this.nextId++,seen:stamp,
-        origin:recent ? match.origin : center(box),
-        hits:steady ? match.hits+1 : 1};
-      if (recent && match.hits>=2 && distance(track.origin,center(box),aspect)>.065) {
+      const track={...box,id:match?.id ?? this.nextId++,seen:stamp,vx,vy,
+        since:continuous ? match.since : stamp,
+        origin:continuous ? match.origin : center(box),
+        stationary:still ? match.stationary+1 : 1,
+        hits:continuous ? match.hits+1 : 1};
+      if (continuous && match.hits>=2 && distance(track.origin,center(box),aspect)>.065) {
         this.event={id:track.id,time:stamp,...center(box)};
         track.origin=center(box);
       }
       current.push(track);
     }
     this.objects=current.concat([...unused]).slice(0,12);
+  }
+
+  // A recognition box invites inspection. It supplies neither a solid
+  // obstacle nor a load-bearing surface without geometric evidence.
+  observeActivity(boxes,stamp,aspect,depth,plane) {
+    if (stamp<=this.activityStamp) return;
+    this.activityStamp=stamp;
+    // Brief misses can preserve identity, never visibility. Current observations
+    // take priority over unmatched predictions of the same category.
+    const previous=[...this.activity,...this.dormant].filter(p=>stamp-p.seen<.55);
+    const pairs=associate(this.activity,boxes,stamp,aspect);
+    const missed=boxes.filter(box=>!pairs.has(box));
+    const history=this.dormant.filter(p=>stamp-p.seen<.55);
+    for (const [box,pair] of associate(history,missed,stamp,aspect)) {
+      if (pair.continuous && pair.residual<.085 &&
+          history.filter(p=>p.label===box.label).length===1 &&
+          boxes.filter(p=>p.label===box.label).length===1) pairs.set(box,pair);
+    }
+    this.activity=boxes.map(box=>{
+      const {old,continuous,vx=0,vy=0}=pairs.get(box) || {};
+      const p=center(box);
+      let z;
+      if (depth && Math.abs(stamp-depth.stamp)<.18) {
+        const {width,height,data}=depth;
+        const value=data[Math.floor(p.y*height)*width+Math.floor(p.x*width)];
+        z=rangeFor(value,plane);
+      }
+      return {...box,...p,id:continuous ? old.id : this.nextId++,seen:stamp,
+        since:continuous ? old.since : stamp,vx,vy,z};
+    });
+    this.dormant=previous.filter(p=>!this.activity.some(q=>q.id===p.id)).slice(0,12);
   }
 
   observePalm(point,t) {
@@ -115,7 +145,7 @@ export class Space {
   }
 
   snapshot(t) {
-    return this.active(t).map(o=>({id:o.id,...center(o)}));
+    return this.active(t).filter(o=>o.seen===this.stamp).map(o=>({id:o.id,...center(o),seen:o.seen,since:o.since,vx:o.vx,vy:o.vy,z:o.z}));
   }
 
   interpret(review,snapshot,t) {
@@ -126,7 +156,7 @@ export class Space {
       ["left","center","right"][Math.floor(p.x*3)];
     const visible=this.snapshot(t);
     const matches=snapshot.filter(p=>cell(p)===review.cell &&
-      visible.some(q=>p.id===q.id && distance(p,q,1)<.09));
+      visible.some(q=>p.id===q.id && (p.since!=null ? p.since===q.since : distance(p,q,1)<.09)));
     const target=matches.length===1 && review.item!=="unknown" ? matches[0] : null;
     const repeated=target && previous?.id===target.id && previous.item===review.item &&
       previous.relation===review.relation && t-previous.time<8;
@@ -175,7 +205,7 @@ export class Space {
     const options=[];
     for (const b of this.active(t)) {
       if (id!=null && b.id!==id) continue;
-      if (b.seen!==this.stamp || t-b.seen>.46 || b.hits<3 ||
+      if (b.seen!==this.stamp || t-b.seen>.46 || b.stationary<3 ||
           b.right-b.left<.9*height/aspect || b.bottom-b.top<height) continue;
       const p=center(b);
       p.y+=height*.48;

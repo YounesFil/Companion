@@ -210,3 +210,24 @@ $env:HF_HUB_OFFLINE = "1"
 Open [live preview](http://127.0.0.1:8767/) or [public replay](http://127.0.0.1:18771/?clip=coffee). Keep automatic perching for autonomous visits. Open **3D room view** and adjust Orbit. Violet dots sample the last neural depth keyframe. Cyan dots have survived multiple updates. The gold point represents a proposed landing site. Fresh geometry and clearance still govern the actual landing. Replay timeline colors denote other flight in gray, contact in green and a chosen investigation in violet. Only the first 19.8 seconds contribute to its summary. A preloaded command-line comparison can be run with `-m tests.video_replay --hybrid coffee cups`. Use `--world` for StreamVGGT alone as the depth source or `--gpu` for VDA.
 
 The experimental setup adds the official StreamVGGT checkout at `../.venv/stream/source` (05682bcb05683c4c71522e9cb618fc8ca349063c) and [model.safetensors](https://huggingface.co/lch01/StreamVGGT/tree/f9ba55b1955bc4f34337c51142158a9aa2862c7f) at `../.venv/stream`. Retain the [StreamVGGT authors' license and attribution](https://github.com/wzzheng/StreamVGGT/blob/05682bcb05683c4c71522e9cb618fc8ca349063c/LICENSE.txt). The existing CUDA temporal runtime supplies Torch, torchvision and einops. Extra wheels in `../.venv/stream/deps` include transformers 4.52.4, huggingface-hub 0.33.5, safetensors 0.5.3 and tokenizers 0.21.4. No remote model lookup is required. The geometry profiler is `python -B -m tests.stream_bench johnny coffee foreman --width 294 518` using the application interpreter.
+
+### Optional object recognition
+
+The temporal and spatial previews detect an optional [OpenCV Zoo YOLOX model](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_yolox) at startup. In the prepared CUDA environment, place the full-precision object_detection_yolox_2022nov.onnx file at `../.venv/temporal/detector/yolox.onnx` with its upstream Apache 2.0 license. Its SHA-256 is `c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063`. It uses the isolated ONNX Runtime GPU installation shared with the hand regressor. No model is downloaded on launch. Omitting this file restores the motion cue fallback after restarting the service.
+
+Recognition proposes transient targets. The browser associates them by class, timing, predicted position and shape. A class alone cannot make a surface safe to land on. Geometric obstacles and body tracking have separate authority. The planner uses a camera-relative range derived from the current inverse depth scale. Distances are approximate and cannot be interpreted as metres. A view reset clears target associations. In Automatic mode the glider can watch first, inspect from a reachable position, or decline the opportunity.
+### Deterministic decision replay
+
+Use the prepared Windows environment and local public test fixtures. Run from the application directory. The trace builder accepts only named, cached clips. It does not open a camera. It uses the existing CUDA YOLOX detector and an explicit CPU Depth Anything session. Store generated traces outside the source tree. They contain model boxes, estimated depth samples and candidate support geometry, which can reveal scene structure.
+
+```powershell
+..\.venv\Scripts\python.exe -B -m tests.perception_trace cat1 cups coffee
+$trace = Get-ChildItem ..\.venv\replay\cat1-????????????.json | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+node tests/decision_replay.mjs $trace.FullName 19 3 | Set-Content -Encoding utf8 ..\.venv\replay\decisions.json
+```
+
+The second command selects a trace. Use the same file and SHA-256 for paired runs. The numeric arguments are the random seed and observation latency in 30 Hz frames. Supply a web module directory as an optional final argument to compare another compatible controller. The report contains a digest of the trajectory and decisions. Regenerating model outputs can change the input digest. Only comparisons on an unchanged trace, controller, runtime and seed should reproduce exactly.
+
+The runner samples public video at 6 Hz, advances flight at 30 Hz and calls attention at 10 Hz. At each decision the report lists recent recognized candidates with IDs, observation counts and decision reasons. For scored candidates the current policy exposes the utility terms. The older policy adapter estimates the first applicable constraint before selection. It is specific to the earlier controller. A row marked engaged can include preflight gaze. Arrived indicates that a viewpoint was reached at least once. Neither proves current visual alignment.
+
+This isolated test excludes live model scheduling, vision-language responses, human landmarks, visual motion registration and rendering. Use the browser benchmark separately for those effects.

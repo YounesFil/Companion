@@ -39,8 +39,8 @@ STATIC = {
     "stage.html": "text/html; charset=utf-8",
     "stage.css": "text/css",
     **{name + ".js": "text/javascript" for name in (
-        "stage", "mind", "glider", "flight", "habitat", "support", "vision-worker", "portrait",
-        "affordance", "layers", "space", "room", "senses", "optics", "hands", "hand-worker",
+        "stage", "mind", "goals", "glider", "flight", "habitat", "support", "vision-worker", "portrait",
+        "affordance", "layers", "space", "tracks", "room", "senses", "optics", "hands", "hand-worker",
     )},
 }
 VIEWER = {
@@ -98,6 +98,9 @@ class Workbench(ThreadingHTTPServer):
         self.camera = camera or Camera()
         self.models = {"/depth": Room, "/interpret": Interpreter}
         self.models["/review"] = Reviewer
+        from companion.detection import Detector, MODEL
+        if MODEL.is_file():
+            self.models["/objects"] = Detector
         self.inference = {}
         self.slots = {path: threading.Lock() for path in self.models}
         self.render_slots = threading.BoundedSemaphore(2)
@@ -192,6 +195,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = data.replace(b"__CAPABILITY__", self.server.token.encode())
                 data = data.replace(b"__VIEWER__", b"yes" if ready else b"no")
             if name == "stage.html":
+                if "/objects" in self.server.models and "/temporal" in self.server.models:
+                    data = data.replace(b"</head>", b'<meta name="objects" content="cuda"></head>')
                 if "/temporal" in self.server.models:
                     data = data.replace(b"</head>", b'<meta name="temporal" content="cuda"></head>')
                 return self.reply(data, STATIC[name], extra={
@@ -309,6 +314,8 @@ class Handler(BaseHTTPRequestHandler):
                     review = model.review(rgb, self.headers.get("X-Contact", "flying"),
                                           tuple(sequence[:-1]), positions)
                     return self.result(review=review)
+                if self.path == "/objects":
+                    return self.result(objects=model.infer(rgb))
                 if self.path == "/articulation":
                     return self.result(hand=model.infer(rgb))
                 if self.path == "/temporal":

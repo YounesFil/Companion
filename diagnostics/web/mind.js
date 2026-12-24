@@ -1,3 +1,4 @@
+import {Goals} from "./goals.js";
 // The interpreter can bias one choice. Only current local observations can
 // supply a target. Flight owns contact, steering and immediate collision reflexes.
 const actions = new Set(["observe", "rest", "approach", "explore", "perch", "play", "retreat"]);
@@ -69,6 +70,7 @@ export class Attention {
     this.lastTarget=null;
     this.interests=new Map();
     this.experience=new Map();
+    this.goals=new Goals(now);
     this.nextInquiry=now+3;
     this.inquiry=null;
     this.advice = this.spot = this.previousMove = null;
@@ -193,7 +195,7 @@ export class Attention {
   }
 
   look(flight, target, now) {
-    flight.point(target.x, target.y, now);
+    flight.point(target.x, target.y, now,false);
     this.gazeUntil = flight.pointer?.until ?? now;
   }
 
@@ -213,21 +215,34 @@ export class Attention {
     return true;
   }
 
+  offer(id,p,kind,strength,t) {
+    if (!p || p.x<.03 || p.x>.97 || p.y<.06 || p.y>.95) return;
+    if (p.seen!=null && p.seen!==t) return;
+    const old=this.interests.get(id);
+    const d=old ? Math.hypot(p.x-old.x,p.y-old.y) : Infinity;
+    const same=d<.22 && p.since===old?.trackStart;
+    const alpha=p.label ? .78 : .48;
+    const blend=(value,prior)=>same ? prior+alpha*(value-prior) : value;
+    const z=Number.isFinite(p.z) && Number.isFinite(old?.z) && same ? .6*old.z+.4*p.z : p.z;
+    this.interests.set(id,{id,kind,t,strength,trackStart:p.since,vx:p.vx,vy:p.vy,z,
+      x:blend(p.x,old?.x),y:blend(p.y,old?.y),hits:same ? old.hits+1 : 1,
+      since:same ? old.since : t,motion:same ? Math.min(1,d*10+.55*old.motion) : 0});
+  }
+
+  observeObjects(space,t) {
+    this.expire(t);
+    for (const p of space.activity) this.offer("entity"+p.id,p,p.label,.58+.32*p.confidence,t);
+  }
+
+  expire(t) {
+    for (const [id,p] of this.interests) if (t-p.t>.75) this.interests.delete(id);
+  }
+
   // Fuse corroborated local evidence, retaining only short-lived targets.
   // Geometry alone can invite inspection but never supplies a semantic label.
   observeScene(space,world,t,hands,spot,head) {
-    const pool=this.interests;
-    for (const [id,p] of pool) if (t-p.t>.75) pool.delete(id);
-    const offer=(id,p,kind,strength)=>{
-      if (!p || p.x<.03 || p.x>.97 || p.y<.06 || p.y>.95) return;
-      const old=pool.get(id);
-      const d=old ? Math.hypot(p.x-old.x,p.y-old.y) : Infinity;
-      const same=d<.22;
-      const alpha=same ? .48 : 1;
-      pool.set(id,{id,kind,t,strength,x:same ? old.x+alpha*(p.x-old.x) : p.x,
-        y:same ? old.y+alpha*(p.y-old.y) : p.y, hits:same ? old.hits+1 : 1,
-        since:same ? old.since : t, motion:same ? Math.min(1,d*10+.55*old.motion) : 0});
-    };
+    this.expire(t);
+    const offer=(id,p,kind,strength)=>this.offer(id,p,kind,strength,t);
     const focus=space.focus(t);
     for (const p of space.snapshot(t)) offer("object"+p.id,p,focus?.id===p.id ? focus.item : "object",.62);
     if (hands.length) offer("hand",hands[0][9],"hand",.68);
@@ -245,65 +260,12 @@ export class Attention {
       offer(id,{x:g.x/g.n,y:g.y/g.n},"detail",Math.min(.58,.33+g.n*.018));
   }
 
-  investigate(flight,t,resting) {
-    const task=this.inquiry;
-    const eligible=flight.mode==="auto" && flight.preference==="auto" && !resting &&
-      !flight.command && !flight.space.cover && !flight.selected?.wrist &&
-      t>flight.blockUntil && t>this.cautionUntil;
-    if (task) {
-      const p=this.interests.get(task.id);
-      const current=p && t-p.t<.58 && p.since===task.since;
-      const goal=current && flight.viewpoint(p,t,task.goal);
-      const satisfied=task.arrived && t-task.arrived>task.dwell;
-      if (!eligible || flight.pursuit!==task || !goal || t>task.until || satisfied) {
-        if (this.experience.size>=24) this.experience.delete(this.experience.keys().next().value);
-        this.experience.set(task.id,{t,reward:task.arrived ? 1 : 0});
-        this.nextInquiry=t+2.5+3*(1-this.curiosity)+this.random()*2;
-        if (task.arrived) this.curiosity*=.56;
-        this.inquiry=flight.pursuit=null;
-        if (task.moving) flight.hover={x:flight.x.p,y:flight.y.p};
-        return false;
-      }
-      task.goal=goal;
-      task.target=p;
-      if (t-task.start>.46 && !task.moving) {
-        task.moving=true;
-        this.express("Curious","Investigating "+p.kind,"A closer look.");
-      }
-      if (task.moving && !task.arrived &&
-          Math.hypot((flight.x.p-goal.x)*flight.aspect,flight.y.p-goal.y)<.055) {
-        task.arrived=t;
-        this.express("Interested","Studying "+p.kind,"What will it do?");
-      }
-      return true;
-    }
-    if (!eligible || t<this.nextInquiry || this.energy<.29 ||
-        (flight.landed && t-flight.touchTime<2) || flight.pointer?.until>t) return false;
-    let choice, best=.83+.3*(1-this.energy)+.25*Number(flight.landed);
-    for (const p of this.interests.values()) {
-      if (t-p.t>.35 || p.hits<3 || t-p.since<.32) continue;
-      const goal=flight.viewpoint(p,t);
-      if (!goal) continue;
-      const cost=Math.hypot((flight.x.p-goal.x)*flight.aspect,flight.y.p-goal.y);
-      if (cost<.13 || cost>1.1) continue;
-      const memory=this.experience.get(p.id);
-      const familiarity=memory ? Math.exp(-(t-memory.t)/17) : 0;
-      const social=p.kind==="company" || p.kind==="hand";
-      const affinity=social ? this.trust+this.habits.summon : this.habits.chase+this.habits.fly;
-      const score=p.strength+.43*p.motion+.63*this.curiosity+.32*affinity-
-        .34*cost-familiarity*(memory?.reward ? .7 : 1)+.08*this.random();
-      if (score>best) {best=score;choice={p,goal};}
-    }
-    this.nextInquiry=t+.55;
-    if (!choice) return false;
-    const {p,goal}=choice;
-    flight.pursuit=this.inquiry={id:p.id,since:p.since,start:t,target:p,goal,until:t+4.8,
-      range:1+.14*this.random(),dwell:.7+this.curiosity*1.4};
-    this.express("Interested","Watching "+p.kind,"Something caught my eye.");
-    return true;
+  explain(id) {
+    return this.goals.explain(id);
   }
 
   decide(flight, now) {
+    this.goals.begin();
     if (!Number.isFinite(now) || now < this.last) return;
     const dt = Math.min(1, now - this.last);
     const resting = this.restUntil > now && flight.landed;
@@ -317,7 +279,7 @@ export class Attention {
     );
     const advice = this.advice;
     const hint = advice && now >= advice.time && now - advice.time < 2 ? advice.action : null;
-    this.advice = null;
+    if (!hint) this.advice=null;
     this.last = now;
     this.energy = unit(this.energy + dt * (resting ? .065 : flight.landed ? .009 :
       flight.command ? -.042 : this.energy < .32 ? .006 : -.009));
@@ -338,6 +300,7 @@ export class Attention {
       this.nextInquiry=now+3;
     }
     if (close || (lost && !flight.pursuit) || now < flight.alertUntil) {
+      this.goals.reason="caution";
       if (close) flight.command = null;
       if (now >= this.cautionUntil) {
         this.trust *= close ? .81 : .95;
@@ -349,6 +312,7 @@ export class Attention {
       this.spot = null;
       return this.express("Startled", close ? "Making space" : "Balancing", "Steady now.");
     }
+    if (flight.space?.cover || flight.command) this.goals.reason="occupied";
     if (flight.space?.cover) return this.express("Curious", "Under cover", "Can you see me?");
     if (flight.command) {
       this.restUntil = now;
@@ -357,7 +321,7 @@ export class Attention {
       }
       return;
     }
-    if (flight.live && this.investigate(flight,now,resting)) return;
+    if (flight.live && this.goals.update(this,flight,now,resting)) return;
     if (flight.selected?.wrist && flight.mode==="auto") {
       const target=flight.selected;
       if (!flight.landed) {
@@ -391,7 +355,7 @@ export class Attention {
     // A tracked displacement can reopen a travel decision before idle play
     // is due. The same track habituates, and new support takes precedence.
     const event=flight.space.event;
-    if (flight.live && flight.mode==="auto" && event && now-event.time<1 &&
+    if (flight.live && flight.mode==="auto" && event && !this.interests.has("object"+event.id) && now-event.time<1 &&
         now>=this.investigateAfter && now>flight.blockUntil && !flight.selected?.wrist &&
         !flight.supports.tracks.length && !hand && !resting) {
       const target=flight.space.active(now).find(p=>p.id===event.id);
@@ -424,6 +388,7 @@ export class Attention {
     }
     if (resting) return;
     if (!hint && now < this.nextLook && now < this.nextTrip) return;
+    this.advice=null;
     this.choose(flight, now, hint, person?.face, hand);
   }
 

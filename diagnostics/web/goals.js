@@ -1,0 +1,162 @@
+// Evaluate persistent inspection goals independently of rendering. A pending
+// interest can survive a pause, but only a current observation permits flight.
+const distance=(f,p)=>Math.hypot((f.x.p-p.x)*f.aspect,f.y.p-p.y);
+const manual=(f,t)=>f.pointer?.manual && f.pointer.until>t;
+
+export class Goals {
+  constructor(start) {
+    this.start=start;
+    this.pending=null;
+    this.reasons=new Map();
+    this.pauseUntil=start;
+    this.reason="startup";
+  }
+
+  begin() {
+    this.reasons.clear();
+    this.reason="interrupted";
+  }
+
+  explain(id) {
+    return this.reasons.get(id) || {reason:this.reason};
+  }
+
+  constraint(m,f,t,resting) {
+    if (f.mode!=="auto" || f.preference!=="auto" || manual(f,t)) return "manual";
+    if (f.command || f.space.cover || f.selected?.wrist) return "occupied";
+    if (t<=f.blockUntil || t<=m.cautionUntil || t<f.alertUntil) return "caution";
+    if (resting) return "rest";
+    if (m.energy<.29) return "energy";
+    return null;
+  }
+
+  evaluate(m,f,p,t) {
+    if (t-p.t>.35) return {reason:"stale"};
+    if (p.hits<3 || t-p.since<.30) return {reason:"evidence"};
+    const goal=f.viewpoint(p,t);
+    if (!goal) return {reason:"blocked"};
+    const cost=distance(f,goal);
+    const social=p.kind==="company" || p.kind==="hand";
+    const affinity=social ? m.trust+m.habits.summon : m.habits.chase+m.habits.fly;
+    const memory=m.experience.get(p.id);
+    const familiarity=memory ? Math.exp(-(t-memory.t)/17)*(memory.reward ? .7 : 1) : 0;
+    const cue=m.advice?.action;
+    const encouraged=(cue==="explore" && !social) || (cue==="approach" && social);
+    const continuity=this.pending?.id===p.id && this.pending.since===p.since;
+    const motives={
+      curiosity:m.curiosity*(.48+.32*p.motion),
+      affinity:.32*affinity,
+      movement:.32*p.motion,
+      commitment:continuity ? .14 : 0,
+      context:(encouraged ? .22 : 0)+m.bias(social ? "approach" : "explore",t),
+      effort:-.34*cost-.3*(1-m.energy),
+      familiarity:-familiarity,
+    };
+    const utility=p.strength+Object.values(motives).reduce((sum,n)=>sum+n,0);
+    return {reason:"outscored",utility,motives,goal,cost};
+  }
+
+  select(m,f,t,resting) {
+    const blocked=this.constraint(m,f,t,resting);
+    if (blocked) {
+      this.reason=blocked;
+      if (blocked==="manual") this.pending=null;
+      return null;
+    }
+    let best=null;
+    const threshold=.83+.25*Number(f.landed);
+    for (const p of m.interests.values()) {
+      const choice=this.evaluate(m,f,p,t);
+      this.reasons.set(p.id,choice);
+      if (!choice.goal) continue;
+      if (choice.utility<=threshold) choice.reason="score";
+      else if (!best || choice.utility>best.choice.utility) best={p,choice};
+    }
+    if (!best) {
+      this.reason="no candidate";
+      if (this.pending && t-this.pending.last>.55) this.pending=null;
+      return null;
+    }
+    const {p,choice}=best;
+    if (this.pending?.id!==p.id || this.pending.since!==p.since || t-this.pending.last>.55)
+      this.pending={id:p.id,since:p.since,first:t};
+    this.pending.last=t;
+    // The eye can follow a valuable observation before a trip is warranted.
+    // Never let the glider's own gaze act like a user command.
+    const sustained=p.hits>=4 && t-p.since>=.48;
+    const urgent=sustained && choice.utility>threshold+.5;
+    const waiting=t<this.start+1.3 || t<this.pauseUntil ||
+      (t<m.nextInquiry && !urgent) || (f.landed && t-f.touchTime<2);
+    if (!waiting && (choice.cost<.13 || choice.cost>1.1) && t-this.pending.first>1.5) {
+      // Looking from here can resolve an interest without a takeoff.
+      this.remember(m,p.id,t,"observed",true);
+      choice.reason="observed";
+      this.pending=null;
+      return null;
+    }
+    if (waiting || choice.cost<.13 || choice.cost>1.1) {
+      choice.reason=waiting ? "watching" : "distance";
+      m.look(f,p,t);
+      m.express("Interested","Watching "+p.kind,"Something caught my eye.");
+      return {watching:true};
+    }
+    choice.reason="selected";
+    this.pending=null;
+    return {p,goal:choice.goal};
+  }
+
+  remember(m,id,t,reason,reward) {
+    if (m.experience.size>=24) m.experience.delete(m.experience.keys().next().value);
+    m.experience.set(id,{t,reward:Number(reward),reason});
+  }
+
+  finish(m,f,task,t,reason) {
+    this.reason="reconsidering";
+    this.reasons.set(task.id,{reason});
+    this.remember(m,task.id,t,reason,Boolean(task.arrived));
+    this.pauseUntil=t+(task.arrived ? 2.5 : 1.25);
+    m.nextInquiry=this.pauseUntil+2*(1-m.curiosity)+m.random();
+    if (task.arrived) m.curiosity*=.56;
+    m.inquiry=f.pursuit=null;
+    if (task.moving) f.hover={x:f.x.p,y:f.y.p};
+    return false;
+  }
+
+  update(m,f,t,resting) {
+    const task=m.inquiry;
+    if (!task) {
+      const choice=this.select(m,f,t,resting);
+      if (!choice || choice.watching) return Boolean(choice);
+      const {p,goal}=choice;
+      m.advice=null;
+      f.pursuit=m.inquiry={id:p.id,since:p.since,start:t,target:p,goal,until:t+6,
+        range:1+.14*m.random(),dwell:.7+m.curiosity*1.4};
+      m.express("Interested","Watching "+p.kind,"Something caught my eye.");
+      return true;
+    }
+    this.reason="other goal";
+    this.reasons.set(task.id,{reason:"engaged"});
+    const p=m.interests.get(task.id);
+    const stop=this.constraint(m,f,t,resting) ||
+      (f.pursuit!==task && "interrupted") || (t>task.until && "timeout") ||
+      (!p || t-p.t>=.58 || p.since!==task.since ? "lost" : null);
+    if (stop) return this.finish(m,f,task,t,stop);
+    const goal=f.viewpoint(p,t,task.goal);
+    if (!goal) return this.finish(m,f,task,t,"blocked");
+    task.goal=goal;
+    task.target=p;
+    if (!task.moving && t-task.start>.46 && t-p.t<.35) {
+      task.moving=true;
+      m.express("Curious","Investigating "+p.kind,"A closer look.");
+    }
+    const atView=task.moving && t-p.t<.4 && Math.abs(f.z.p-(goal.z ?? task.range))<.07 &&
+      distance(f,goal)<.055;
+    task.stableFrom=atView ? task.stableFrom ?? t : null;
+    if (!task.arrived && atView && t-task.stableFrom>=.1) {
+      task.arrived=t;
+      m.express("Interested","Studying "+p.kind,"What will it do?");
+    }
+    if (task.arrived && t-task.arrived>task.dwell) return this.finish(m,f,task,t,"satisfied");
+    return true;
+  }
+}

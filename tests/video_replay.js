@@ -60,7 +60,10 @@ function measure(s,t) {
     if ([motion.pose.left,motion.pose.right,...motion.pose.bands.left,...motion.pose.bands.right]
         .some(p=>p && (p.x<h.left-pad || p.x>h.right+pad))) stats.outside=(stats.outside||0)+dt;
   }
+  if (motion.space.active(t).length) stats.objects=(stats.objects||0)+dt;
+  if (motion.space.focus(t)) stats.labeled=(stats.labeled||0)+dt;
   const task=motion.pursuit;
+  if (task?.moving && Number.isFinite(task.target.z)) stats.ranged=(stats.ranged||0)+dt;
   if (task && task!==inquiry) stats.choices=(stats.choices||0)+1;
   if (task?.moving && !counted.has(task)) {
     counted.add(task);

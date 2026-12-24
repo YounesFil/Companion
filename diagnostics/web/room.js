@@ -1,3 +1,4 @@
+import {depthOffset} from "./tracks.js";
 import {contains,depthOrder} from "./layers.js";
 import {handSize, paintHand, predictHand} from "./hands.js";
 
@@ -136,7 +137,7 @@ export function matte({depth, thumbnail, layer, hands=[], person, aspect, span, 
   const support=state.patch?.kind==="palm" && Math.abs(state.x-state.patch.x)<.12 &&
     Math.abs(state.y-state.patch.y)<.13 ? state.patch : null;
   const plane = depth ? flightPlane(depth,state,face,span,aspect,person) : null;
-  const travel = (1/Math.max(.45,state.z)-1)*185;
+  const travel = depthOffset(state.z);
   const threshold = plane == null ? null : plane + 24 + travel;
   const relation=depthOrder(layer,plane==null ? null : plane+travel);
   const width=384, height=Math.round(width/aspect);
@@ -204,7 +205,12 @@ export function matte({depth, thumbnail, layer, hands=[], person, aspect, span, 
     const bottom=Math.min(height,Math.ceil(head.bottom*height));
     for (let y=Math.max(0,Math.floor(head.top*height));y<bottom;y++) {
       for (let x=left;x<right;x++) {
-        const alpha=sample(person,(x+.5)/width,(y+.5)/height);
+        const u=(x+.5)/width, v=(y+.5)/height;
+        // Override the conservative silhouette only with fresh, co-located
+        // evidence of a clear gap ahead of the measured surface.
+        if (registered && time-depth.stamp<.24 && travel>24 &&
+            unchanged(depth.reference,thumbnail,u,v) && sample(depth,u,v)<threshold-48) continue;
+        const alpha=sample(person,u,v);
         const i=y*width+x;
         data[i]=Math.max(data[i],Math.min(255,alpha*1.5));
       }
