@@ -6,6 +6,8 @@ The browser tracks the person and renders the glider with Three.js. A local Pyth
 
 **Current limitations.** The character can hover for long periods, lose its perch during movement and appear on the wrong side of a hand. Depth is relative. The glider has a fixed size in relative scene units. Its projected size and gaze depend on estimated depth and an assumed field of view. The optional 3D view shows sparse estimates from recent frames. It cannot tell whether an unseen surface is still there.
 
+The optional hybrid tracker estimates camera motion from image features. It fits a pose on one set of landmarks, selects a candidate on another and checks reprojection on a third. If the check fails, it discards the 3D anchor and continues looking for visible support. The tracker assumes square source pixels. The estimated camera parameters are used for tracking. Rendering still uses a fixed field of view.
+
 ## Run the baseline
 
 Use CPython 3.12 on Windows, a recent WebGL 2 browser and an empty parent directory for the checkout. The commands below create a sibling environment one level above the repository. Use a dedicated parent folder to avoid sharing an existing environment.

@@ -23,6 +23,38 @@ def follow(prev, gray, points):
     return pixels, valid & ((pixels>=1) & (pixels<[w-1,h-1])).all(axis=1)
 
 
+def track_camera(prev, gray, points):
+    """Seed optical flow with a global shift only when it recovers more tracks."""
+    pixels, valid = follow(prev, gray, points)
+    if valid.sum() >= max(32, .65*len(points)):
+        return pixels, valid
+    shift, response = cv2.phaseCorrelate(prev.astype(np.float32), gray.astype(np.float32))
+    if response < .12 or not np.isfinite(shift).all() or np.linalg.norm(shift)<4:
+        return pixels, valid
+    guess = np.ascontiguousarray(points + np.float32(shift))
+    forward, ok, _ = cv2.calcOpticalFlowPyrLK(
+        prev, gray, points, guess, flags=cv2.OPTFLOW_USE_INITIAL_FLOW, maxLevel=1)
+    back, good, _ = cv2.calcOpticalFlowPyrLK(
+        gray, prev, forward, points.copy(), flags=cv2.OPTFLOW_USE_INITIAL_FLOW, maxLevel=1)
+    h, w = gray.shape
+    keep = ((ok & good).ravel().astype(bool) & (np.linalg.norm(back-points, axis=1)<1)
+            & ((forward>=1) & (forward<[w-1,h-1])).all(axis=1))
+    return (forward, keep) if keep.sum()>valid.sum() else (pixels, valid)
+
+
+def square_pixels(k, shape, aspect):
+    """Constrain focal lengths in source pixels, accounting for the network resize."""
+    h, w = shape
+    if (not np.isfinite(aspect) or aspect <= 0 or not np.isfinite(k).all()
+            or min(k[0,0], k[1,1]) <= 0):
+        raise ValueError("Invalid camera intrinsics")
+    ratio = w/(h*aspect)
+    adjusted = k.astype(float, copy=True)
+    focal = np.sqrt(float(k[0,0])*float(k[1,1]))
+    adjusted[0,0], adjusted[1,1] = focal*np.sqrt(ratio), focal/np.sqrt(ratio)
+    return adjusted
+
+
 class World:
     """Keep static landmarks only while imagery and depth agree on their location."""
 
@@ -39,15 +71,19 @@ class World:
         self.serial = 0
         self.center = self.span = self.cloud = None
         self.residual = None
+        self.trusted = False
+        self.validation = None
 
     def localize(self, pixels, valid, k, estimate):
-        # Choose among stationary, network, and matched-geometry hypotheses.
-        # Every fourth landmark is excluded from fitting and scores the poses.
+        # Interleave fitting, selection and acceptance samples across the image.
+        self.trusted = False
+        self.validation = None
         indices = np.flatnonzero(valid)
-        if len(indices)<20:
+        if len(indices)<24:
             return "network", estimate
-        fit = np.delete(indices, np.arange(0,len(indices),4))
-        check = indices[::4]
+        indices = indices[np.argsort(pixels[indices,0])]
+        audit, check = indices[::6], indices[3::6]
+        fit = indices[np.arange(len(indices))%3 != 0]
         proposals = [("steady", self.pose), ("network", estimate)]
         h, w = self.gray.shape
         if np.all(np.ptp(pixels[fit], axis=0)>[w*.4,h*.35]):
@@ -55,12 +91,24 @@ class World:
                 self.xyz[fit], pixels[fit], k, None, iterationsCount=60,
                 reprojectionError=1.8, flags=cv2.SOLVEPNP_EPNP)
             if ok and len(inliers) >= max(12, len(fit)*.55):
+                used = fit[inliers.ravel()]
+                r, t = cv2.solvePnPRefineLM(self.xyz[used], pixels[used], k, None, r, t)
                 proposals.append(("aligned", np.c_[cv2.Rodrigues(r)[0], t]))
 
         def score(pair):
             uv, _ = project(self.xyz[check], k, pair[1])
             return np.median(np.linalg.norm(uv-pixels[check], axis=1))
-        return min(proposals, key=score)
+        mode, pose = min(proposals, key=score)
+        uv, z = project(self.xyz[audit], k, pose)
+        errors = np.linalg.norm(uv-pixels[audit], axis=1)
+        if not np.isfinite(errors).all():
+            return "network", estimate
+        self.validation = float(np.median(errors))
+        consistent = (errors<1.8) & (z>0)
+        if consistent.sum() >= max(4, len(audit)*.7):
+            extent = np.ptp(pixels[audit[consistent]], axis=0)
+            self.trusted = bool(np.all(extent > [w*.38,h*.22]))
+        return mode, pose
 
     def update(self, gray, depth, confidence, pose, k):
         h, w = gray.shape
@@ -72,8 +120,10 @@ class World:
             self.reset()
         self.keyframe = True
         self.residual = None
+        self.trusted = False
+        self.validation = None
         if len(self.uv):
-            pixels, valid = follow(self.gray, gray, self.uv)
+            pixels, valid = track_camera(self.gray, gray, self.uv)
             self.mode, pose = self.localize(pixels,valid,k,pose)
             predicted, z = project(self.xyz,k,pose)
             error = np.linalg.norm(predicted-pixels,axis=1)
@@ -84,7 +134,7 @@ class World:
             keep[keep] = np.abs(depth[v,u]-z[keep]) < .085*z[keep]
             self.xyz, self.uv = self.xyz[keep], pixels[keep]
             self.age = self.age[keep]+1
-            if len(self.uv)<12:
+            if len(self.uv)<12 or not self.trusted:
                 self.anchor = None
         self.gray, self.pose, self.k = gray, pose, k
         self.depth = depth
@@ -106,7 +156,9 @@ class World:
         h, w = self.gray.shape
         stable = self.age >= 5
         pixels = self.uv[stable][:48] / [w,h]
-        return dict(mode=self.mode, tracks=int(np.sum(stable)),
+        return dict(mode=self.mode, tracks=int(np.sum(stable)), trusted=self.trusted,
+                    validation=self.validation, pose=self.pose.round(6).tolist(),
+                    focal=[float(self.k[0,0]/w), float(self.k[1,1]/h)],
                     anchor=self.anchor is not None, points=pixels.round(4).tolist(),
                     landmarks=self.xyz[stable].round(4).tolist(),
                     pin=self.anchor[0].round(4).tolist() if self.anchor is not None else None,
@@ -129,22 +181,36 @@ class World:
         if self.gray is None or self.gray.shape != gray.shape:
             raise ValueError("Missing geometry keyframe")
         self.keyframe = False
+        self.trusted = False
+        self.validation = None
         if len(self.uv):
-            pixels, valid = follow(self.gray, gray, self.uv)
+            pixels, valid = track_camera(self.gray, gray, self.uv)
             self.mode, self.pose = self.localize(pixels, valid, self.k, self.pose)
             uv,z = project(self.xyz, self.k, self.pose)
             keep = valid & (np.linalg.norm(uv-pixels,axis=1)<2.2) & (z>0) & (self.age<120)
             self.xyz, self.uv = self.xyz[keep], pixels[keep]
             self.age = self.age[keep]+1
-        if len(self.uv)<12:
+        if len(self.uv)<12 or not self.trusted:
             self.anchor = None
         self.gray = gray
 
-    def rank(self, patches, transport=False):
+    def rank(self, patches, transport=False, occupied=None):
         # Reproject the original site. A fresh measured footprint must still
         # contain it. Never create a landing surface from stored geometry.
         h,w = self.gray.shape
         scale = np.array([w,h])
+        if not self.trusted:
+            self.anchor = None
+            return patches
+        # The browser can choose a different patch after masking hands or
+        # people. Only retain a pin that still belongs to that footprint.
+        preferred = None
+        if transport and occupied is not None:
+            x0, y0, d0 = occupied
+            preferred = min((p for p in patches if abs(p["depth"]-d0)<.08
+                             and abs(p["x"]-x0)<p["width"]*.24
+                             and abs(p["y"]-y0)<p["height"]*.26),
+                            key=lambda p: (p["x"]-x0)**2+(p["y"]-y0)**2, default=None)
         if self.anchor is not None:
             pos,z = project(self.anchor,self.k,self.pose)
             u,v = np.rint(pos[0]).astype(int)
@@ -152,15 +218,23 @@ class World:
                 x,y = pos[0]/scale
                 for p in patches:
                     if abs(x-p["x"])<p["width"]*.24 and abs(y-p["y"])<p["height"]*.26:
+                        if preferred is not None and (abs(x-x0)>.04 or abs(y-y0)>.04):
+                            break
                         site = p
                         if transport:
                             site = dict(p,x=float(x),y=float(y),site=self.serial)
                         return [site]+[q for q in patches if q is not p]
         self.anchor = None
         if self.keyframe and patches and np.count_nonzero(self.age>=3)>=12:
-            p = patches[0]
+            if transport and occupied is not None and preferred is None:
+                return patches
+            p = preferred or patches[0]
             self.serial += 1
-            self.anchor = unproject(np.array([[p["x"],p["y"]]])*scale,self.depth,self.k,self.pose)
+            x, y = (x0, y0) if preferred is not None else (p["x"], p["y"])
+            uv = np.array([[x,y]])*scale
+            if np.any(uv<0) or np.any(np.rint(uv)>=scale):
+                return patches
+            self.anchor = unproject(uv,self.depth,self.k,self.pose)
             if transport:
-                return [dict(p,site=self.serial),*patches[1:]]
+                return [dict(p,x=x,y=y,site=self.serial)]+[q for q in patches if q is not p]
         return patches

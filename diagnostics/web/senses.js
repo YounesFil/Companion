@@ -385,7 +385,7 @@ export class Senses {
         const desk=selectPatch(info.patches,this.flight.candidate,person,hands,this.depth);
         this.flight.observeDesk(desk,stamp,now);
         this.preview(this.depth,desk);
-        const label=info.world ? (info.world.hybrid ? "Hybrid · " : "StreamVGGT · ")+info.world.tracks+" tracks · "+info.world.mode+" · " :
+        const label=info.world ? (info.world.hybrid ? "Hybrid · " : "StreamVGGT · ")+info.world.tracks+" tracks · "+(info.world.trusted ? info.world.mode : "pose uncertain")+" · " :
           temporal ? prompt ? "SAM + VDA · " : "VDA · " : "";
         this.report(route,label+Math.round((now-stamp)*1000)+" ms");
       } else {

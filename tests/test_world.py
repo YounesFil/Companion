@@ -1,7 +1,7 @@
 import unittest
 import numpy as np
 
-from companion.world import World, project, unproject
+from companion.world import World, project, square_pixels, track_camera, unproject
 
 
 class WorldTests(unittest.TestCase):
@@ -56,3 +56,72 @@ class WorldTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.update(depth=self.depth*bad)
         self.assertIsNone(self.world.gray)
+
+    def test_square_pixel_prior_accounts_for_resize_without_changing_input(self):
+        measured = self.k.copy()
+        measured[1,1] = 180
+        adjusted = square_pixels(measured, (80,120), 16/9)
+        self.assertAlmostEqual(adjusted[0,0]/120*16/9, adjusted[1,1]/80)
+        self.assertAlmostEqual(adjusted[0,0]*adjusted[1,1], 90*180)
+        self.assertEqual(measured[1,1], 180)
+        for bad in (0., -1., np.nan):
+            with self.assertRaises(ValueError):
+                square_pixels(measured, (80,120), bad)
+
+    def test_reject_inconsistent_points_excluded_from_pose_selection(self):
+        self.update()
+        points = self.world.uv.copy()
+        valid = np.ones(len(points), bool)
+        self.world.localize(points, valid, self.k, self.pose)
+        self.assertTrue(self.world.trusted)
+        audit = np.argsort(points[:,0])[::6]
+        points[audit,1] += 6
+        self.world.localize(points, valid, self.k, self.pose)
+        self.assertFalse(self.world.trusted)
+        self.assertGreater(self.world.validation, 5)
+
+    def test_lost_pose_cannot_move_or_recreate_a_pin(self):
+        for _ in range(4):
+            self.update()
+        patches = [dict(x=.25,y=.65,width=.2,height=.14)]
+        self.assertIn("site", self.world.rank(patches, transport=True)[0])
+        self.world.advance(np.zeros_like(self.gray))
+        self.assertFalse(self.world.trusted)
+        self.assertIsNone(self.world.anchor)
+        self.assertNotIn("site", self.world.rank(patches, transport=True)[0])
+        self.world.reset()
+        self.assertEqual(self.world.overview(), {})
+
+    def test_track_large_camera_translation(self):
+        image = np.random.default_rng(19).integers(256, size=(168,294), dtype=np.uint8)
+        points = np.mgrid[40:230:12,30:130:12].reshape(2,-1).T.astype(np.float32)
+        moved = np.roll(image, (8,36), axis=(0,1))
+        pixels, valid = track_camera(image, moved, points)
+        self.assertGreater(valid.mean(), .75)
+        np.testing.assert_allclose(np.median((pixels-points)[valid],axis=0), [36,8], atol=.2)
+
+
+    def test_occupied_point_overrides_unrelated_high_ranked_patch(self):
+        for _ in range(4):
+            self.update()
+        first = dict(x=.21, y=.68, width=.20, height=.14, depth=.7)
+        second = dict(first, x=.72)
+        patches = [first, second]
+        initial = self.world.rank(patches, transport=True)[0]
+        occupied = (.73, .68, .7)
+        result = self.world.rank(patches, transport=True, occupied=occupied)
+        self.assertNotEqual(initial["site"], result[0]["site"])
+        self.assertAlmostEqual(result[0]["x"], .73)
+        self.assertEqual(result[1], first)
+        self.assertNotIn("site", second)
+        self.assertEqual(self.world.rank([], transport=True, occupied=occupied), [])
+        self.assertIsNone(self.world.anchor)
+
+    def test_no_pin_for_unobserved_occupied_point(self):
+        for _ in range(4):
+            self.update()
+        patches = [dict(x=.3,y=.68,width=.20,height=.14,depth=.7)]
+        for occupied in ((.71,.68,.7), (.3,.68,.1)):
+            result = self.world.rank(patches, transport=True, occupied=occupied)
+            self.assertNotIn("site", result[0])
+            self.assertIsNone(self.world.anchor)

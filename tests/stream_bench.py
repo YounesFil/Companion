@@ -5,7 +5,7 @@ from time import perf_counter
 import cv2
 import numpy as np
 
-from companion.world import World, project, unproject
+from companion.world import World, project, square_pixels, unproject
 from companion.stream_geometry import Geometry
 from tests.video_replay import CLIPS
 
@@ -36,6 +36,7 @@ def profile(model, name, width, rate, limit):
     cuda.reset_peak_memory_stats()
     times, errors, still, corrected, tracks = [], [], [], [], []
     scene = World()
+    accepted = []
     last = None
     for i, (stamp, rgb) in enumerate(frames(name, rate)):
         start = perf_counter()
@@ -44,7 +45,8 @@ def profile(model, name, width, rate, limit):
         if not all(np.isfinite(a).all() for a in (z, conf, pose, k)) or z.min() <= 0:
             raise ValueError("Invalid geometry")
         image = cv2.cvtColor(cv2.resize(rgb, z.shape[::-1]), cv2.COLOR_RGB2GRAY)
-        scene.update(image, z, conf, pose, k)
+        camera_k = square_pixels(k, image.shape, rgb.shape[1]/rgb.shape[0])
+        scene.update(image, z, conf, pose, camera_k)
         tracks.append(int((scene.age>=5).sum()))
         if last is not None:
             prev, points, world, refined = last
@@ -55,17 +57,24 @@ def profile(model, name, width, rate, limit):
             use &= projected[:, 2] > 0
             uv = projected[:, :2]/projected[:, 2:]
             scale = 720/z.shape[0]
-            hybrid, _ = project(refined,k,scene.pose)
-            corrected.extend(np.linalg.norm(hybrid[use]-current[use], axis=1)*scale)
+            hybrid, _ = project(refined,camera_k,scene.pose)
+            residual = np.linalg.norm(hybrid[use]-current[use], axis=1)*scale
+            corrected.extend(residual)
+            if scene.trusted:
+                accepted.extend(residual)
             errors.extend(np.linalg.norm(uv[use]-current[use], axis=1)*scale)
             still.extend(np.linalg.norm(points[use]-current[use], axis=1)*scale)
-        points = cv2.goodFeaturesToTrack(image, 120, .02, 7)
+        # Keep evaluation features away from landmarks used by the pose solver.
+        mask = np.ones_like(image)
+        for u, v in np.rint(scene.uv).astype(int):
+            cv2.circle(mask, (u, v), 4, 0, -1)
+        points = cv2.goodFeaturesToTrack(image, 120, .02, 7, mask=mask)
         last = None
         if points is not None:
             points = points[:, 0]
             u, v = points.astype(int).T
             camera = (np.c_[points, np.ones(len(points))] @ np.linalg.inv(k).T)*z[v,u,None]
-            last = image, points, (camera-pose[:, 3]) @ pose[:, :3], unproject(points,z,k,scene.pose)
+            last = image, points, (camera-pose[:, 3]) @ pose[:, :3], unproject(points,z,camera_k,scene.pose)
         if i+1 == limit:
             break
     def summary(values):
@@ -73,7 +82,8 @@ def profile(model, name, width, rate, limit):
     print(name, z.shape, len(times), "first", round(times[0]), "ms", summary(times[3:]),
           "peak MiB", round(cuda.max_memory_allocated()/2**20),
           "cache", model.keys[0][0].shape[2], model.camera[0][0].shape[2],
-          "tracks", len(errors), "model px", summary(errors), "fixed px", summary(still), "aligned", summary(corrected), "mature", np.median(tracks), flush=True)
+          "tracks", len(errors), "model px", summary(errors), "fixed px", summary(still), "aligned", summary(corrected),
+          "accepted tracks", len(accepted), "accepted px", summary(accepted), "mature", np.median(tracks), flush=True)
 
 
 if __name__ == "__main__":

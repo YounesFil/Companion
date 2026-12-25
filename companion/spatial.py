@@ -4,7 +4,7 @@ import cv2
 from .room import normalize_inverse
 from .stream_geometry import Geometry
 from .temporal import Stream, Temporal
-from .world import World
+from .world import World, square_pixels
 
 
 class Spatial(Temporal):
@@ -22,8 +22,8 @@ class Spatial(Temporal):
     def depth(self, rgb):
         z, confidence, pose, k = self.geometry.infer(rgb)
         gray = cv2.cvtColor(cv2.resize(rgb, z.shape[::-1]), cv2.COLOR_RGB2GRAY)
-        self.world.update(gray, z, confidence, pose, k)
         h, w = rgb.shape[:2]
+        self.world.update(gray, z, confidence, pose, square_pixels(k, gray.shape, w/h))
         inverse = cv2.resize(1/z, (160, round(160*h/w)), interpolation=cv2.INTER_AREA)
         return normalize_inverse(inverse)
 

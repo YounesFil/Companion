@@ -28,17 +28,25 @@ from .inspection import CACHE
 from .motion import COUNT, FPS, RADIUS, SCENES, state_at
 from .studio import Studio, chart, depth_colors
 
+def parse_footprint(value):
+    if not value:
+        return None
+    try:
+        x, y, depth = map(float, value.split(","))
+    except ValueError:
+        return None
+    if all(0 <= v <= 1 for v in (x, y, depth)):
+        return x, y, depth
+    return None
+
+
 def support_candidates(candidates, footprint):
     """Reserve one response slot for an observed plane near the occupied point."""
     ranked = candidates[:24]
-    if not footprint or len(candidates) <= 24:
+    occupied = parse_footprint(footprint)
+    if occupied is None or len(candidates) <= 24:
         return ranked
-    try:
-        x, y, depth = map(float, footprint.split(","))
-    except ValueError:
-        return ranked
-    if not all(0 <= v <= 1 for v in (x, y, depth)):
-        return ranked
+    x, y, depth = occupied
 
     def distance(p):
         return (p["x"] - x)**2 + (p["y"] - y)**2 + (p["depth"] - depth)**2
@@ -343,7 +351,12 @@ class Handler(BaseHTTPRequestHandler):
                     view = self.headers.get("X-View", "")
                     if not re.fullmatch(r"[a-zA-Z0-9-]{1,48}", view) or max(width,height) > 2*min(width,height):
                         return self.result(400)
-                    result = model.surfaces(rgb, view, self.headers.get("X-Prompt", ""))
+                    prompt = self.headers.get("X-Prompt", "")
+                    if hasattr(type(model), "diagnostics"):
+                        occupied = parse_footprint(self.headers.get("X-Footprint"))
+                        result = model.surfaces(rgb, view, prompt, occupied)
+                    else:
+                        result = model.surfaces(rgb, view, prompt)
                 else:
                     result = model.surfaces(rgb) if self.path == "/depth" else model.infer(rgb)
             except Exception as error:

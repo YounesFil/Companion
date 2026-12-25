@@ -165,12 +165,12 @@ class Stream:
             self.timer.cancel()
         self.model.reset()
 
-    def surfaces(self, rgb, view, prompt):
+    def surfaces(self, rgb, view, prompt, occupied=None):
         # The HTTP slot admits one request. Preserve CUDA thread state across
         # different browser connections without buffering a queue of frames.
-        return self.worker.submit(self._infer, rgb, view, prompt).result()
+        return self.worker.submit(self._infer, rgb, view, prompt, occupied).result()
 
-    def _infer(self, rgb, view, prompt):
+    def _infer(self, rgb, view, prompt, occupied):
         from .room import desk_candidates
 
         kind, box = parse_prompt(prompt)
@@ -192,7 +192,7 @@ class Stream:
                 preview = cv2.resize(rgb, depth.shape[::-1], interpolation=cv2.INTER_AREA)
                 patches = desk_candidates(depth, preview)
                 if hasattr(model, "world"):
-                    patches = model.world.rank(patches, transport=model.transport)
+                    patches = model.world.rank(patches, transport=model.transport, occupied=occupied)
                 if box is None:
                     model.reset_target()
                     self.previous = None

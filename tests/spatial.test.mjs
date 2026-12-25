@@ -63,3 +63,14 @@ test("reject a flat wall and locate the ground even for a buried goal",()=>{
   assert.equal(receiverBelow(depth,buried),null);
   close(receiverBelow(depth,buried,true).y,60.5/90);
 });
+
+
+test("a missing site releases the pin before falling back to image motion",()=>{
+  const flight=new Flight(true);
+  flight.candidate={x:.5,y:.7,planted:true,site:3};
+  flight.supportMap={stamp:1};
+  flight.registerSupport({stamp:1.1,patches:[{site:3}]});
+  assert.equal(flight.candidate.site,3);
+  flight.registerSupport({stamp:1.2,patches:[{site:4}]});
+  assert.equal(flight.candidate.site,undefined);
+});

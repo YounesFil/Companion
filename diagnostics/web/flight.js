@@ -236,7 +236,9 @@ export class Flight {
     this.supportMap=depth;
     const p=this.candidate;
     // Site IDs already carry the reprojection of a tracked 3D landmark.
-    if (!p?.planted || p.site || !previous || depth.stamp-previous.stamp>.35) return;
+    if (!p?.planted || !previous || depth.stamp-previous.stamp>.35) return;
+    if (p.site && depth.patches?.some(q=>q.site===p.site)) return;
+    p.site=undefined;
     const flow=cameraShift(previous.reference,depth.reference);
     if (!flow) return;
     const x=p.x+flow.x,y=p.y+flow.y;
