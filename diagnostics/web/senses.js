@@ -1,7 +1,8 @@
+import {plane as referencePlane} from "./spatial.js";
 import {reconstruct,palmSurface} from "./affordance.js";
 import {decodeLayer, transport, depthOrder} from "./layers.js";
 import {foreground} from "./space.js";
-import {change, localMotion, selectPatch, matte, suggestion, flightPlane} from "./room.js";
+import {change, localMotion, selectPatch, matte, visibleDepth, suggestion} from "./room.js";
 
 const clock = () => performance.now() / 1000;
 
@@ -66,7 +67,7 @@ export function responseGoal(review, flight) {
 // A bounding box alone may describe an open frame or disconnected clutter.
 export function concealed(mask,state) {
   if (!mask) return false;
-  const height=state.size/state.z;
+  const height=state.size/(state.z ?? 1);
   let covered=0;
   for (let y=1;y<=9;y++) {
     for (let x=-3;x<=3;x++) {
@@ -80,7 +81,7 @@ export function concealed(mask,state) {
 
 export function occludingHand(layer,state,map) {
   if (layer?.kind!=="hand" || layer.order!=="front" || !map) return false;
-  const x=Math.floor(state.x*map.width),y=Math.floor((state.y-.035*state.size)*map.height);
+  const x=Math.floor(state.x*map.width),y=Math.floor((state.y-.035*state.size/(state.z ?? 1))*map.height);
   return Boolean(layer.mask[y*map.width+x]);
 }
 
@@ -89,9 +90,9 @@ export function coveredFeet(mask,state) {
   const {width,height,data}=mask;
   let covered=0;
   for (const sign of [-1,1]) {
-    const dx=sign*.12*state.size*height/width;
+    const dx=sign*.12*state.size/(state.z ?? 1)*height/width;
     const x=Math.floor((state.x+dx)*width);
-    const y=Math.floor((state.y+dx*state.patch.slope-.035*state.size)*height);
+    const y=Math.floor((state.y+dx*state.patch.slope-.035*state.size/(state.z ?? 1))*height);
     if (data[y*width+x]>190) covered++;
   }
   return covered===2;
@@ -138,6 +139,7 @@ export class Senses {
     this.controller?.abort();
     this.controller=new AbortController();
     this.pending=new Set();
+    this.registeredDepth=null;
     this.motionFrame=null;
     this.motionTime=-Infinity;
     this.last={objects:-Infinity,depth:-Infinity, interpret:-Infinity, hands:-Infinity, light:-Infinity};
@@ -166,6 +168,7 @@ export class Senses {
     this.viewId=crypto.randomUUID();
     if (this.temporal) this.report("depth","Starting GPU depth");
     this.flight=flight;
+    flight.enableSpatial();
     this.attention=attention;
     this.aspect=aspect;
     this.input.canvas.width=Math.min(352,Math.max(32,Math.round(352*aspect)));
@@ -360,8 +363,7 @@ export class Senses {
       if (route==="objects") {
         const {objects}=await response.json();
         if (signal.aborted || clock()-stamp>.32) return;
-        const plane=this.depth ? flightPlane(this.depth,{landed:false},this.flight.pose?.face,
-          this.flight.span || .38,this.aspect,this.person) : 143;
+        const plane=referencePlane;
         this.flight.space.observeActivity(objects,stamp,this.aspect,this.depth,plane);
         this.attention.observeObjects(this.flight.space,stamp);
         return;
@@ -376,10 +378,10 @@ export class Senses {
         const hands=now-this.handStamp<.135 ? this.hands : [];
         const space=this.flight.space;
         const head=now-space.headStamp<.42 ? space.head : null;
-        const plane=flightPlane(this.depth,{landed:false},this.flight.pose?.face,
-          this.flight.span || .38,this.aspect,person);
+        const plane=referencePlane;
         space.update(foreground(this.depth,person,hands,head,plane),stamp,this.aspect);
         this.attention.observeScene(space,info.world,stamp,[],null,head);
+        this.flight.registerSupport(this.depth);
         const desk=selectPatch(info.patches,this.flight.candidate,person,hands,this.depth);
         this.flight.observeDesk(desk,stamp,now);
         this.preview(this.depth,desk);
@@ -522,6 +524,11 @@ export class Senses {
 
   register(t) {
     const map=this.depth, flight=this.flight;
+    if (map!==this.registeredDepth || this.registeredTime!==this.frameTime || !map || t-map.stamp>.46) {
+      flight.registerFrame(map,this.current,t);
+      this.registeredDepth=map;
+      this.registeredTime=this.frameTime;
+    }
     if (!map?.segment || t-map.stamp>.24 || t-this.frameTime>.1) {
       flight.space.layer=this.layer=this.registered=null;
       return;
@@ -532,10 +539,7 @@ export class Senses {
       this.layer=transport(map,this.current,t);
     }
     const layer=this.layer;
-    const patch=flight.contact==="desk" ? flight.desk :
-      flight.contact==="shoulder" ? flight.perch : flight.contact==="palm" ? flight.selected : null;
-    const plane=flightPlane(map,{patch},flight.pose?.face,flight.span || .38,
-      this.aspect,this.person)+(1/Math.max(.45,flight.z.p)-1)*185;
+    const plane=referencePlane+(1/Math.max(.45,flight.z.p)-1)*185;
     if (layer) layer.order=depthOrder(layer,plane);
     flight.space.layer=layer;
   }
@@ -556,15 +560,15 @@ export class Senses {
     const space=this.flight.space;
     const head=t-space.headStamp<.22 ? space.head : null;
     const face=this.flight.pose?.face;
-    const key=[this.depth?.stamp,this.layer?.order,this.frameTime,this.person && this.personStamp,
+    const key=[this.flight.depthView?.stamp,this.layer?.order,this.frameTime,this.person && this.personStamp,
       head && space.headStamp,face?.x,face?.y,this.hands.length && Math.floor(t*30),this.handStamp,
       state.patch?.kind,Math.floor(state.z*10),state.landed].join("/");
     if (key===this.lastMask) return;
     this.lastMask=key;
-    const mask=matte({depth:this.depth,layer:this.layer,thumbnail:this.current,person:this.person,face,head,
+    const mask=matte({depth:this.flight.depthView,layer:this.layer,thumbnail:this.current,person:this.person,face,head,
       time:t,handStamp:this.handStamp,previousHands:this.previousHands,previousHandStamp:this.previousHandStamp,
       hands:this.hands,aspect:this.aspect,span:this.flight.span,state});
-    if (mask || this.masked) this.habitat.occlusion(mask);
+    this.habitat.occlusion(mask,visibleDepth(this.flight.depthView,this.current));
     this.masked=Boolean(mask);
     const cover=space.cover;
     if (cover) {

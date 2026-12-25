@@ -319,7 +319,7 @@ export class Attention {
     }
     const hand = person?.hands.find(p => p.y < person.face.y + .1);
     const close = person?.hands.some(p => !flight.supportingWrist(p,now) && !flight.space.separated(p,now) &&
-      Math.hypot((p.x-flight.x.p)*flight.aspect, p.y-flight.y.p+flight.scale*.4) < .17
+      Math.hypot((p.x-flight.x.p)*flight.aspect, p.y-flight.y.p+flight.projectedSize*.4) < .17
     );
     const advice = this.advice;
     const hint = advice && now >= advice.time && now - advice.time < 2 ? advice.action : null;

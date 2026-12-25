@@ -329,5 +329,5 @@ export function createGlider(THREE) {
   }
 
   pose();
-  return { root, pose };
+  return { root, pose, head, body };
 }

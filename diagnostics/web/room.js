@@ -1,3 +1,4 @@
+import {plane as referencePlane} from "./spatial.js";
 import {depthOffset} from "./tracks.js";
 import {contains,depthOrder} from "./layers.js";
 import {handSize, paintHand, predictHand} from "./hands.js";
@@ -217,7 +218,7 @@ export function matte({depth, thumbnail, layer, hands=[], person, aspect, span, 
   const registered=depth?.reference && thumbnail;
   const support=state.patch?.kind==="palm" && Math.abs(state.x-state.patch.x)<.12 &&
     Math.abs(state.y-state.patch.y)<.13 ? state.patch : null;
-  const plane = depth ? flightPlane(depth,state,face,span,aspect,person) : null;
+  const plane = !depth ? null : state.spatial ? referencePlane : flightPlane(depth,state,face,span,aspect,person);
   const travel = depthOffset(state.z);
   const threshold = plane == null ? null : plane + 24 + travel;
   const relation=depthOrder(layer,plane==null ? null : plane+travel);
@@ -314,4 +315,16 @@ export function suggestion(subject, flight) {
     case "room": return flight.pose ? null : "explore";
     default: return null;
   }
+}
+
+
+export function visibleDepth(depth,thumbnail) {
+  if (!depth?.reference || !thumbnail) return null;
+  const {width,height}=depth;
+  const data=new Uint8Array(width*height);
+  for(let y=0;y<height;y++) for(let x=0;x<width;x++) {
+    if (unchanged(depth.reference,thumbnail,(x+.5)/width,(y+.5)/height))
+      data[y*width+x]=depth.data[y*width+x];
+  }
+  return {width,height,data};
 }

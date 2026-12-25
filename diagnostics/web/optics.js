@@ -11,6 +11,7 @@ export function measureImage(image, focus = {x:.5, y:.5}) {
       data?.length !== width*height*4) return null;
   const stride = width*4;
   let total = 0, squares = 0, count = 0, neutral = 0, warmth = 0, tint = 0;
+  let leftLight=0,rightLight=0,leftWeight=0,rightWeight=0;
   let near = 0, weight = 0, texture = 0, flat = 0, edge = 0, crisp = 0;
   for (let y = 1; y < height-1; y++) {
     const dy = ((y+.5)/height - focus.y)/.24;
@@ -20,6 +21,8 @@ export function measureImage(image, focus = {x:.5, y:.5}) {
       const value = luma(data,p);
       const dx = ((x+.5)/width - focus.x)/.16;
       const proximity = Math.max(0, 1 - dx*dx - dy*dy);
+      if (dx<0) {leftLight+=value*proximity;leftWeight+=proximity;}
+      else {rightLight+=value*proximity;rightWeight+=proximity;}
       near += value*proximity;
       weight += proximity;
       total += value;
@@ -54,6 +57,7 @@ export function measureImage(image, focus = {x:.5, y:.5}) {
   const noise = flat > count*.04 ? texture/flat : 0;
   const detail = edge > count*.4 ? crisp/edge : .23;
   return {
+    direction:leftWeight && rightWeight ? (rightLight/rightWeight-leftLight/leftWeight)/255 : 0,
     level, warmth:clamp(warmth/reference, -.16, .16), tint:clamp(tint/reference, -.08, .08),
     softness:clamp(1.15 - .85*detail + .22*(.5-level), .45, 1.32),
     grain:clamp(.005 + .0035*noise + .012*Math.max(0,.43-level), .005, .026),
@@ -97,7 +101,7 @@ export class CameraMatch {
     const current = time - this.stamp < .75 ? this.sample : null;
     return {
       level:clamp(current ? mix(light.level, current.level, .8) : light.level, 0, 1),
-      direction:clamp(light.direction, -.42, .42),
+      direction:clamp(current ? mix(light.direction,current.direction,.65) : light.direction, -.42, .42),
       warmth:clamp(current ? mix(light.warmth, current.warmth, .82) : light.warmth, -.18, .18),
       tint:current?.tint ?? 0,
       sourceHeight:current?.sourceHeight ?? 720,
@@ -119,10 +123,11 @@ export function shadowState({patch, size, x, y, z, landed, angle}, aspect) {
   if (!patch || !(size > 0)) return null;
   const desk = patch.kind === "desk" || patch.kind === "palm";
   if (desk && !(patch.width > 0 && patch.width <= 1 && patch.height > 0 && patch.height <= 1)) return null;
+  size/=z;
   const dx = x - patch.x;
   const gap = (patch.y + dx*patch.slope - y)/size;
   const lateral = Math.abs(dx)*aspect/size;
-  const depth = Math.abs(z - 1)/size;
+  const depth = Math.abs(z - (patch.range ?? 1))/size;
   const proximity = Math.max(lateral / (desk ? .54 : .28), depth/.32, gap/.56, -gap/.045);
   if (!Number.isFinite(proximity) || proximity >= 1) return null;
   return {

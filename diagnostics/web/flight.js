@@ -1,3 +1,4 @@
+import {advanceFlight,bodyHeight,cameraShift,fixation,plane,receiverBelow,registerDepth,supportRange} from "./spatial.js";
 import {predict} from "./tracks.js";
 import {Supports} from "./affordance.js";
 import {Space, steer, clearPath} from "./space.js";
@@ -99,6 +100,24 @@ export class Flight {
     this.y.v=-.14;
   }
 
+  get projectedSize() {
+    return this.scale/this.z.p;
+  }
+
+  enableSpatial() {
+    this.spatial=true;
+    this.scale=bodyHeight;
+  }
+
+  registerFrame(map,thumbnail,t) {
+    if (!map || t-map.stamp>.46 || t<map.stamp) {
+      this.depthView=null;
+      return;
+    }
+    this.depthView=registerDepth(map,thumbnail);
+    this.enableSpatial();
+  }
+
   confirm(stamp, matches) {
     if (stamp <= this.sampleTime || stamp < this.textureTime) return;
     this.confirmation=matches && typeof matches==="object" ? matches : null;
@@ -127,7 +146,7 @@ export class Flight {
           possible(old) && !pose.hands.some(q=>Math.hypot((q.x-old.x)*this.aspect,q.y-old.y)<.15)) {
         const {width,height,data}=person;
         const visible=[-.13,0,.13].every(offset=>{
-          const dx=offset*this.scale/this.aspect;
+          const dx=offset*this.projectedSize/this.aspect;
           const i=Math.floor((old.x+dx)*width)+width*Math.floor((old.y+dx*old.slope)*height);
           return data[i-2*width]<80 && data[i+2*width]>175;
         });
@@ -162,7 +181,7 @@ export class Flight {
         top:face.y-.4*span*this.aspect,bottom:face.y+.24*span*this.aspect};
     }
     this.space.protect(head,stamp);
-    const extent=Math.max(this.landed ? this.scale : 0,shoulderSize(pose?.span,this.aspect));
+    const extent=this.spatial ? this.projectedSize : Math.max(this.landed ? this.scale : 0,shoulderSize(pose?.span,this.aspect));
     const safe=this.space.barriers(now,extent*(this.landed ? 1 : 1.07),this.aspect);
     const possible = point => point && point.confidence >= .44 &&
       point.x > .08 && point.x < .92 && point.y > .27 && point.y < .94 &&
@@ -210,6 +229,21 @@ export class Flight {
       y: old ? track(old.y, next.y, .0024, gap, moving) : next.y,
       slope: old ? track(old.slope, next.slope, .055*aspect, gap) : next.slope,
     };
+  }
+
+  registerSupport(depth) {
+    const previous=this.supportMap;
+    this.supportMap=depth;
+    const p=this.candidate;
+    // Site IDs already carry the reprojection of a tracked 3D landmark.
+    if (!p?.planted || p.site || !previous || depth.stamp-previous.stamp>.35) return;
+    const flow=cameraShift(previous.reference,depth.reference);
+    if (!flow) return;
+    const x=p.x+flow.x,y=p.y+flow.y;
+    if (x>.1 && x<.9 && y>.52 && y<.91) {
+      p.x=x;
+      p.y=y;
+    }
   }
 
   observeDesk(patch, stamp, now) {
@@ -267,7 +301,7 @@ export class Flight {
   }
 
   coverOption(t) {
-    return this.space.hidingPlace(t,this.scale,this.aspect,{x:this.x.p,y:this.y.p},this.space.cover?.id);
+    return this.space.hidingPlace(t,this.projectedSize,this.aspect,{x:this.x.p,y:this.y.p},this.space.cover?.id);
   }
 
   toggleCover(t) {
@@ -471,12 +505,24 @@ export class Flight {
       else this.loseSupport(now);
     }
     const sure=Boolean(patch);
-    const size = stage ? .53 : patch?.size ?? (patch?.kind === "desk" ? .225 :
+    const view=this.depthView;
+    if (patch && this.spatial) {
+      patch=this.selected={...patch};
+      const shift=view?.shift;
+      if (shift && patch.kind==="desk" && this.deskTime===view.stamp) {
+        patch=this.selected={...patch,x:patch.x+shift.x,y:patch.y+shift.y};
+      }
+      const measured=view && supportRange(view,patch);
+      const prior=old?.id===patch.id ? old.range : null;
+      patch.range=measured==null ? prior ?? this.z.p :
+        prior==null ? measured : blend(prior,measured,12,dt);
+    }
+    const size = this.spatial ? bodyHeight : stage ? .53 : patch?.size ?? (patch?.kind === "desk" ? .225 :
       shoulderSize(this.span,aspect));
     this.scale = blend(this.scale, size, 5, dt);
     const hand = body?.hands.find(p => p.y < body.face.y + .1);
     const near = body?.hands.find(p => !this.supportingWrist(p,now) && !this.space.separated(p,now) &&
-      Math.hypot((p.x-this.x.p)*aspect, p.y-this.y.p+this.scale*.4) < .17
+      Math.hypot((p.x-this.x.p)*aspect, p.y-this.y.p+this.projectedSize*.4) < .17
     );
     if (near) {
       this.alertUntil = now + .44;
@@ -510,7 +556,14 @@ export class Flight {
     const idle = {x: .5 + .29*Math.sin(.71*t), y: .38 + .15*Math.cos(.93*t)};
     const cursor = this.pointer?.until > now ? this.pointer : null;
     const interest=this.supports.tracks.find(p=>now-p.t<.18 && now-p.since<1.2);
-    const look = this.pursuit?.target || cursor || interest || hand || body?.face || idle;
+    // A free scan can yield to a stable observed object. Explicit pointing
+    // and an ongoing investigation retain their own targets.
+    const observed=view && this.space.activity.find(p=>t-p.seen<.34 &&
+      p.seen-p.since>=.16 && p.left>.005 && p.right<.995);
+    const subject=cursor?.manual ? cursor : this.pursuit?.target || hand ||
+      (cursor && observed && !body ? observed : cursor) || interest || body?.face || observed;
+    const look=subject || idle;
+    const aim=subject && view && fixation(subject,plane,view,aspect);
 
     const searching=this.live && !this.pursuit && !ready && !this.command && !cover && !near &&
       t>this.blockUntil && !this.perch && this.mode==="auto" && this.preference==="auto";
@@ -528,7 +581,7 @@ export class Flight {
         const lateral=Math.abs(this.x.p-x)*aspect;
         y-=Math.min(.12,lateral*.55);
       }
-      z = 1;
+      z = patch.range ?? 1;
     } else {
       this.lift(now,visit ? "visit" : near ? "avoid" : "blocked");
       if (cover) {
@@ -564,13 +617,17 @@ export class Flight {
         x=near.x+side*.32/aspect;
         y=Math.min(this.y.p,near.y-.06);
       }
+      // A visible ground intersection behind the planned soles puts the
+      // destination underground. Keep a body-relative clearance in flight.
+      const floor=!cover && view && receiverBelow(view,{x,y,z},true);
+      if (floor) y=Math.min(y,floor.y-.38*bodyHeight/z);
       const bounds=flightBounds(this.scale,aspect,z);
       x=clamp(x,bounds.left,bounds.right);
       y=clamp(y,bounds.top,bounds.bottom);
       if (near) this.hover={x,y};
     }
     const start={x:this.x.p,y:this.y.p};
-    const bodySize=this.scale/Math.min(1,z,this.z.p);
+    const bodySize=this.scale/Math.min(z,this.z.p);
     const boxes=stage ? [] : this.space.barriers(now,bodySize,aspect,cover?.id,settled && patch);
     if (boxes.length) {
       // The filtered target can lag a fresh measurement into the head
@@ -609,9 +666,13 @@ export class Flight {
       // Match the short forecast near the target and limit speed on long legs.
       const remaining=Math.hypot((x-this.x.p)*aspect,y-this.y.p);
       const rate=visit ? clamp(2.25/Math.max(.01,remaining),2.25,10) : null;
-      settle(this.x, x, rate ?? 8.4, dt);
-      settle(this.y, y, rate ?? 10, dt);
-      settle(this.z, z, 8, dt);
+      if (this.spatial) {
+        advanceFlight(this,{x,y,z},aspect,rate ?? 8,dt,settle);
+      } else {
+        settle(this.x, x, rate ?? 8.4, dt);
+        settle(this.y, y, rate ?? 10, dt);
+        settle(this.z, z, 8, dt);
+      }
       // Momentum can cut inside a corner even when the chosen segment is clear.
       if (!clearPath(start,{x:this.x.p,y:this.y.p},boxes)) {
         this.x.p=start.x;
@@ -623,7 +684,7 @@ export class Flight {
       // Require a recent sample at the feet before committing weight.
       const fresh=patch?.kind!=="desk" || now-this.deskTime<.28;
       if (settled && fresh && clearPath(start,patch,boxes) && dx < .018 && Math.abs(this.y.p-patch.y) < .019 &&
-          Math.abs(this.z.p-1) < .03 && Math.abs(this.y.v) < .2) {
+          Math.abs(this.z.p-z) < .03 && Math.abs(this.y.v) < .2) {
         x=patch.x;
         y=patch.y;
         this.landed = true;
@@ -642,7 +703,7 @@ export class Flight {
       }
       this.x.p = x;
       this.y.p = y;
-      this.z.p = 1;
+      this.z.p = z;
       this.x.v = this.y.v = this.z.v = 0;
     }
     this.angle = blend(this.angle,
@@ -656,13 +717,15 @@ export class Flight {
       visit ? visit.arrived ? "Observing" : "Investigating" : this.command ? "Playing" : settled ? "Landing" : near ? "Dodging" :
       cover ? cover.concealed ? "Hiding" : "Seeking cover" : this.scan ? "Exploring" : hand ? "Watching hand" : "Flying";
     return {
+      receiver:!this.landed && view ? receiverBelow(view,{x:this.x.p,y:this.y.p,z:this.z.p}) : null,
+      spatial:!!this.spatial,fixation:aim || null,
       time: t, x: this.x.p, y: this.y.p, z: this.z.p,
       angle: this.angle - .32*this.bank + spin,
       balance:this.landed ? clamp((patch.vx || 0)*2,-1,1) : 0,
       brace:this.landed ? clamp((patch.speed || 0)*1.8,0,1) : 0,
       size: this.scale, flight: this.flight, bank: this.bank, crouch: this.crouch,
       gazeX: clamp((look.x - this.x.p) * 3.2, -1, 1),
-      gazeY: clamp((this.y.p - this.scale*.58 - look.y)*2.6, -1, 1),
+      gazeY: clamp((this.y.p - this.projectedSize*.58 - look.y)*2.6, -1, 1),
       mood, status, patch, landed: this.landed,
     };
   }

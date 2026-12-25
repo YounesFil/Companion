@@ -4,7 +4,7 @@ Companion is a Windows webcam prototype. It draws an articulated 3D glider over 
 
 The browser tracks the person and renders the glider with Three.js. A local Python server runs image analysis. The controller scores possible actions using movement, recent observations and travel distance. Pretrained models supply visual cues. The flight policy is written in JavaScript.
 
-**Current limitations.** The character can hover for long periods, lose its perch during movement and appear on the wrong side of a hand. Depth is relative. The optional 3D view shows sparse estimates from recent frames. It cannot tell whether an unseen surface is still there.
+**Current limitations.** The character can hover for long periods, lose its perch during movement and appear on the wrong side of a hand. Depth is relative. The glider has a fixed size in relative scene units. Its projected size and gaze depend on estimated depth and an assumed field of view. The optional 3D view shows sparse estimates from recent frames. It cannot tell whether an unseen surface is still there.
 
 ## Run the baseline
 

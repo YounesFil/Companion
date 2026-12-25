@@ -1,3 +1,4 @@
+import {cameraDistance as distance,plane,turnToward,unproject} from "./spatial.js";
 import {contactDrift} from "./optics.js";
 import * as THREE from "/assets/three.module.min.js";
 import {createGlider} from "./glider.js";
@@ -5,7 +6,7 @@ import {CameraMatch, shadowState, validMatte} from "./optics.js";
 
 const {sin, cos, PI} = Math;
 const {lerp, clamp} = THREE.MathUtils;
-const distance = 1 / Math.tan(19*PI/180);
+
 
 function generator(seed) {
   return () => {
@@ -283,6 +284,7 @@ class LiveComposite {
     this.camera = new THREE.OrthographicCamera(-1,1,1,-1,0,1);
     this.scene = new THREE.Scene();
     this.uniforms = {
+      sceneDepth:{value:null}, virtualDepth:{value:null}, useDepth:{value:false},
       layer:{value:null}, foreground:{value:null}, useMask:{value:false},
       blur:{value:new THREE.Vector2()}, travel:{value:new THREE.Vector2()},
       balance:{value:new THREE.Vector3()}, contrast:{value:1}, saturation:{value:1},
@@ -300,7 +302,8 @@ class LiveComposite {
       fragmentShader:`
         varying vec2 at;
         uniform sampler2D layer, foreground;
-        uniform bool useMask;
+        uniform bool useMask, useDepth;
+        uniform sampler2D sceneDepth, virtualDepth;
         uniform vec2 blur, travel;
         uniform vec3 balance;
         uniform float contrast, saturation, grain, tick, grainScale;
@@ -317,6 +320,14 @@ class LiveComposite {
           c += .06*(texture2D(layer,at+travel) + texture2D(layer,at-travel));
           if (c.a < .001) { gl_FragColor = vec4(0.); return; }
           float cut = useMask ? texture2D(foreground,vec2(at.x,1.-at.y)).r : 0.;
+          if (useDepth) {
+            float z = texture2D(virtualDepth,at).r;
+            float scene = texture2D(sceneDepth,vec2(at.x,1.-at.y)).r*255.;
+            // Inverse perspective for the .05 to 20 camera frustum.
+            float inverseRange = ${distance}*(20.-z*19.95);
+            float surface = ${plane}. + 185.*(inverseRange-1.);
+            if (z<.99999 && scene>0.) cut=max(cut,smoothstep(12.,26.,scene-surface));
+          }
           vec3 rgb = c.rgb/c.a * balance;
           float source = smoothstep(.0,.012,max(rgb.r,max(rgb.g,rgb.b)));
           rgb = max(vec3(0.), rgb*contrast + .18*(1.-contrast)*source);
@@ -336,7 +347,19 @@ class LiveComposite {
     this.scene.add(this.quad);
   }
 
-  occlusion(mask) {
+  occlusion(mask,depth) {
+    const {sceneDepth,useDepth}=this.uniforms;
+    let map=sceneDepth.value;
+    if (map && (!depth || depth.width!==map.image.width || depth.height!==map.image.height)) {
+      map.dispose();
+      map=sceneDepth.value=null;
+    }
+    useDepth.value=!!depth;
+    if (depth) {
+      if (!map) map=sceneDepth.value=new THREE.DataTexture(depth.data,depth.width,depth.height,THREE.RedFormat);
+      map.image.data=depth.data;
+      map.needsUpdate=true;
+    }
     const {foreground,useMask} = this.uniforms;
     const valid = validMatte(mask);
     let texture = foreground.value;
@@ -365,6 +388,8 @@ class LiveComposite {
       this.target = new THREE.WebGLRenderTarget(1,1,{
         type:hdr ? THREE.HalfFloatType : THREE.UnsignedByteType,
       });
+      this.target.depthTexture=new THREE.DepthTexture(1,1);
+      u.virtualDepth.value=this.target.depthTexture;
       u.layer.value = this.target.texture;
     }
     this.target.setSize(Math.max(1,Math.round(width*ratio)),Math.max(1,Math.round(height*ratio)));
@@ -378,7 +403,7 @@ class LiveComposite {
         .multiplyScalar(.005/dt).clampLength(0, .004);
     }
     this.previous = {...focus,time};
-    const gain = .67 + .53*settings.level;
+    const gain = .66 + .32*settings.level;
     u.balance.value.set(1 + settings.warmth*.55, 1 + settings.tint, 1 - settings.warmth*.55)
       .multiplyScalar(gain);
     u.contrast.value = settings.contrast;
@@ -472,11 +497,12 @@ export class Habitat {
     this.match.observe(imageData, timeSeconds, this.focus, detail, sourceHeight);
   }
 
-  occlusion(mask) {
-    this.composite.occlusion(mask);
+  occlusion(mask,depth) {
+    this.composite.occlusion(mask,depth);
   }
 
   reset() {
+    this.bearingTime=this.focusTime=undefined;
     this.match.reset();
     this.composite.reset();
     this.light = {level:.55, direction:-.24, warmth:.12};
@@ -510,7 +536,8 @@ export class Habitat {
   }
 
   draw(state, live, dt, closeUp = false, turn = 0) {
-    const {x,y,z,size,landed,patch,angle,time} = state;
+    const {x,y,z,size,landed,angle,time} = state;
+    const patch=state.receiver ?? state.patch;
     const aspect = this.camera.aspect;
     const zoom = closeUp && !live ? 1.48 : 1;
     if (!live && this.live) this.reset();
@@ -521,17 +548,22 @@ export class Habitat {
     this.camera.updateProjectionMatrix();
     this.island.visible = this.motes.visible = !live;
     const scale = size*2;
-    const wx = (x-.5)*2*aspect*z;
-    const wy = (.5-y)*2*z;
-    const wz = distance*(1-z);
+    const {x:wx,y:wy,z:wz}=unproject(state,aspect);
     this.pivot.scale.setScalar(scale);
     const tilt = landed ? angle : 0;
     this.pivot.position.set(wx-.42*scale*sin(tilt),wy+.42*scale*cos(tilt),wz);
     // Eyes can saccade immediately. Delay the heavier torso, especially over
     // planted feet, so a new gaze target cannot jerk the entire silhouette.
     this.bodyTurn = lerp(this.bodyTurn,state.gazeX,1-Math.exp(-dt*(landed ? 4 : 7)));
-    this.pivot.rotation.set(0, this.turn + (landed ? .11 : .23)*this.bodyTurn +
-      .16*state.bank, angle, "ZXY");
+    const target=live && state.fixation;
+    const yaw=target ? Math.atan2(target.x-wx,target.z-wz) :
+      this.turn + (landed ? .11 : .23)*this.bodyTurn + .16*state.bank;
+    const gap=time-this.bearingTime;
+    if (target) this.focusTime=time;
+    if (!state.spatial || !(gap>=0 && gap<.25)) this.bearing=yaw;
+    else if (target || !(time-this.focusTime<.45)) this.bearing=turnToward(this.bearing,yaw,dt);
+    this.bearingTime=time;
+    this.pivot.rotation.set(0,this.bearing,angle,"ZXY");
     this.corrected=false;
     if (live && landed && patch) {
       this.camera.position.x=this.camera.position.y=0;
@@ -542,13 +574,23 @@ export class Habitat {
         // Rebuild shadow, lighting and articulation against the same corrected
         // transform, with a single retry if the camera itself is inconsistent.
         if (!state.realigned) {
-          this.draw({...state,x:patch.x,y:patch.y,z:1,realigned:true},live,dt);
+          this.draw({...state,x:patch.x,y:patch.y,z:patch.range ?? z,realigned:true},live,dt);
           this.corrected=true;
           return;
         }
       }
     }
-    this.model.pose(state);
+    this.model.pose(target ? {...state,gazeX:0,gazeY:0} : state);
+    this.gazeError=null;
+    if (target) {
+      const {body,head}=this.model;
+      const point=new THREE.Vector3(target.x,target.y,target.z);
+      const ray=body.worldToLocal(point.clone()).sub(head.position).normalize();
+      head.rotation.set(-Math.asin(clamp(ray.y,-.75,.75)),
+        clamp(Math.atan2(ray.x,ray.z),-.88,.88),head.rotation.z,"YXZ");
+      const desired=point.sub(head.getWorldPosition(new THREE.Vector3()));
+      this.gazeError=head.getWorldDirection(new THREE.Vector3()).angleTo(desired)*180/PI;
+    }
     const settings = this.match.settings(this.light,time);
     const {direction,level,warmth} = settings;
     const k = 1 - Math.exp(-dt*(live ? 9 : 4));
@@ -561,12 +603,17 @@ export class Habitat {
     this.key.color.b = lerp(this.key.color.b, clamp(.9-warmth*1.8,.44,1.18),k);
     this.key.intensity = lerp(this.key.intensity,1+level*2.15,k);
     this.rim.intensity = lerp(this.rim.intensity,live ? .32+level*.49 : 2.3,k);
-    const surface = live ? shadowState(state,aspect) : null;
+    const surface = state.receiver ? {
+      desk:true,tilt:-Math.atan(patch.slope/aspect),height:patch.heightAbove,
+      bounds:[patch.x,patch.y,patch.width/2,patch.height/2],
+      strength:Math.exp(-patch.heightAbove),contact:0,
+    } : live ? shadowState(state,aspect) : null;
     this.contact.visible = live ? Boolean(surface) : Boolean(patch);
     this.receiver.visible = live;
     this.shadow.visible = !live;
     if (this.contact.visible) {
-      this.contact.position.set((patch.x-.5)*2*aspect, (.5-patch.y)*2+.002, 0);
+      const anchor=unproject({...patch,z:patch.range ?? 1},aspect);
+      this.contact.position.set(anchor.x,anchor.y+.002,anchor.z);
       this.contact.rotation.set(0, 0, surface?.tilt ?? tilt, "ZXY");
       this.contact.scale.setScalar(scale);
       if (surface) {
