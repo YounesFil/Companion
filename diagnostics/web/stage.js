@@ -274,6 +274,7 @@ function frame(image, width, height, time) {
       portrait.reset();
       habitat.reset();
     }
+    session=null;
     live = true;
     setAspect(width/height);
     resize();
@@ -427,6 +428,29 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", leave);
 
+// Optional session counters stay in the page. No frame or track history.
+const measureLive=new URLSearchParams(location.search).has("measure");
+let session;
+function updateSession(state,t,dt) {
+  if (!measureLive || !live) return;
+  session ??= {start:t,next:t,coverage:0,contact:0,exits:0,plans:0,watch:0};
+  if (session.landed && !state.landed) session.exits++;
+  session.landed=state.landed;
+  if (state.landed) session.contact+=dt;
+  if (motion.depthView) session.coverage+=dt;
+  if (motion.pursuit?.planned && motion.pursuit.start!==session.lastPlan) {
+    session.plans++;
+    session.lastPlan=motion.pursuit.start;
+  }
+  if (attention.goals.reason==="visual observation") session.watch+=dt;
+  if (t<session.next) return;
+  session.next=t+.5;
+  const secs=v=>v.toFixed(1)+" s";
+  $("session").textContent=[secs(t-session.start)+" elapsed",secs(session.coverage)+" depth",
+    secs(session.contact)+" perched",session.exits+" departures",
+    secs(session.watch)+" visual watch",session.plans+" model trips"].join(" · ");
+}
+
 function animate(ms) {
   if (closed) return;
   requestAnimationFrame(animate);
@@ -447,6 +471,7 @@ function animate(ms) {
   if (live) senses.composite(state,t);
   journal(t);
   habitat.draw(state, live, Math.min(dt,.06), closeUp, turn);
+  updateSession(state,t,dt);
   if (live) senses.review(state,t,$("render"));
   const label = state.mood === "sleepy" ? "Resting" : state.status;
   if ($("behavior").textContent !== label) $("behavior").textContent = label;

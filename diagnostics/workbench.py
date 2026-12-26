@@ -1,6 +1,7 @@
 """Loopback-only inspection server. No camera access on startup or GET."""
 
 import argparse
+import gc
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -9,7 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import threading
-from time import perf_counter_ns
+from time import monotonic, perf_counter_ns
 from urllib.parse import urlsplit
 from urllib.request import build_opener, ProxyHandler
 import webbrowser
@@ -18,6 +19,7 @@ import cv2
 import numpy as np
 
 from companion.interpreter import Interpreter
+from companion.objectives import parse_drives, parse_options
 from companion.reviewer import Reviewer, available
 from companion.room import Room
 
@@ -132,7 +134,31 @@ class Workbench(ThreadingHTTPServer):
             self.models["/objects"] = Detector
         self.inference = {}
         self.slots = {path: threading.Lock() for path in self.models}
+        self.last_temporal = None
         self.render_slots = threading.BoundedSemaphore(2)
+
+    def service_actions(self):
+        # The short view timeout erases observations. A longer idle interval
+        # also frees model allocations for other local GPU applications.
+        last = self.last_temporal
+        if last is None or monotonic() - last < 35:
+            return
+        slot = self.slots["/temporal"]
+        if not slot.acquire(blocking=False):
+            return
+        try:
+            if last != self.last_temporal:
+                return
+            self.last_temporal = None
+            stream = self.inference.pop("/temporal", None)
+            if stream is not None:
+                torch = stream.model.torch
+                stream.close()
+                del stream
+                gc.collect()
+                torch.cuda.empty_cache()
+        finally:
+            slot.release()
 
     def server_close(self):
         if hasattr(self, "camera"):
@@ -340,8 +366,14 @@ class Handler(BaseHTTPRequestHandler):
                     positions = tuple(map(int, raw.split(","))) if raw else ()
                     if any(p > 100 for p in positions):
                         return self.result(400)
+                    try:
+                        drives = parse_drives(self.headers.get("X-Drives"))
+                        options = parse_options(self.headers.get("X-Tracks"))
+                    except (ValueError, RecursionError):
+                        return self.result(400)
+                    context = {"options": options, "drives": drives} if options else {}
                     review = model.review(rgb, self.headers.get("X-Contact", "flying"),
-                                          tuple(sequence[:-1]), positions)
+                                          tuple(sequence[:-1]), positions, **context)
                     return self.result(review=review)
                 if self.path == "/objects":
                     return self.result(objects=model.infer(rgb))
@@ -379,6 +411,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(payload, "application/octet-stream",
                        extra={"X-Depth": json.dumps(header, allow_nan=False)})
         finally:
+            if self.path == "/temporal":
+                self.server.last_temporal = monotonic()
             slot.release()
 
     def action(self, body):

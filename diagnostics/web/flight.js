@@ -1,4 +1,4 @@
-import {advanceFlight,bodyHeight,cameraShift,fixation,plane,receiverBelow,registerDepth,supportRange} from "./spatial.js";
+import {advanceFlight,bodyHeight,CameraPath,fixation,plane,receiverBelow,registerDepth,supportRange} from "./spatial.js";
 import {predict} from "./tracks.js";
 import {Supports} from "./affordance.js";
 import {Space, steer, clearPath} from "./space.js";
@@ -47,6 +47,7 @@ export class Flight {
     this.scan=null;
     this.confirmation=null;
     this.sites=new Map();
+    this.camera=new CameraPath();
     this.unstableSites=[];
     this.recover=null;
     this.hover = {x:.76,y:.51};
@@ -114,7 +115,7 @@ export class Flight {
       this.depthView=null;
       return;
     }
-    this.depthView=registerDepth(map,thumbnail);
+    this.depthView=registerDepth(map,thumbnail,this.camera.between(map.reference,thumbnail));
     this.enableSpatial();
   }
 
@@ -231,21 +232,27 @@ export class Flight {
     };
   }
 
+  footprint(frame) {
+    const p=this.candidate;
+    if (this.contact!=="desk" || !p) return null;
+    const flow=this.camera.between(this.contactFrame ?? this.supportMap?.reference,frame);
+    if (!flow) return null;
+    const x=(this.contactFrame ? this.x.p : p.x)+flow.x,y=(this.contactFrame ? this.y.p : p.y)+flow.y;
+    return x>0 && x<1 && y>0 && y<1 ? {x,y,depth:p.depth} : null;
+  }
+
   registerSupport(depth) {
     const previous=this.supportMap;
     this.supportMap=depth;
     const p=this.candidate;
-    // Site IDs already carry the reprojection of a tracked 3D landmark.
-    if (!p?.planted || !previous || depth.stamp-previous.stamp>.35) return;
-    if (p.site && depth.patches?.some(q=>q.site===p.site)) return;
-    p.site=undefined;
-    const flow=cameraShift(previous.reference,depth.reference);
-    if (!flow) return;
-    const x=p.x+flow.x,y=p.y+flow.y;
-    if (x>.1 && x<.9 && y>.52 && y<.91) {
-      p.x=x;
-      p.y=y;
+    if (!p?.planted || !previous) return;
+    const flow=this.camera.between(previous.reference,depth.reference);
+    if (flow) {
+      p.transported=true;
+      p.x+=flow.x;
+      p.y+=flow.y;
     }
+    if (!depth.patches?.some(q=>q.site && q.site===p.site)) p.site=undefined;
   }
 
   observeDesk(patch, stamp, now) {
@@ -256,24 +263,32 @@ export class Flight {
     const usable = supportValid && patch && patch.confidence >= .6 && patch.width >= .13 &&
       patch.height >= .08 && patch.x > .1 && patch.x < .9 &&
       patch.y >= .52 && patch.y <= .91 && Math.abs(patch.slope) < .4;
+    const pinned=patch?.site && patch.site===previous?.site;
     const same = usable && previous && stamp-this.deskTime <= deskLease &&
-      Math.abs(previous.x-patch.x) < .044 && Math.abs(previous.y-patch.y) < .042 &&
+      Math.abs(previous.x-patch.x) < (pinned ? .09 : .044) &&
+      Math.abs(previous.y-patch.y) < (pinned ? .08 : .042) &&
       Math.abs(previous.depth-patch.depth) < .12;
     this.deskTime = stamp;
     if (!same) {
       if (this.contact === "desk") this.loseSupport(now,"planeLoss");
       this.desk = null;
       this.deskStart = stamp;
-      this.candidate = usable && !patch.revalidated ? {...patch, observedAt:stamp, anchorDepth:patch.depth, anchorSlope:patch.slope, kind:"desk", slope:patch.slope*this.aspect} : null;
+      this.candidate = usable && !patch.revalidated && !patch.continuation ? {...patch, observedAt:stamp, anchorDepth:patch.depth, anchorSlope:patch.slope, kind:"desk", slope:patch.slope*this.aspect} : null;
       return;
     }
     // Keep the original spot within the observed footprint while the plane
     // persists. Winner changes outside that patch require a fresh approach.
-    if (patch.site && previous.site===patch.site) {
-      previous.x=track(previous.x,patch.x,.002/this.aspect,.1,true);
-      previous.y=track(previous.y,patch.y,.002,.1,true);
+    if (pinned) {
+      // Transport supplies fast motion. Use the map for drift correction
+      // when both measurements refer to the same physical site.
+      const dt=stamp-previous.sampledAt;
+      const gain=previous.transported && dt>0 ? 1-Math.exp(-dt/deskLease) : 1;
+      previous.x+=gain*(patch.x-previous.x);
+      previous.y+=gain*(patch.y-previous.y);
     }
-    if (!patch.revalidated) {
+    previous.sampledAt=stamp;
+    previous.transported=false;
+    if (!patch.revalidated && !patch.continuation) {
       previous.observedAt=stamp;
       previous.anchorDepth=patch.depth;
       previous.anchorSlope=patch.slope;
@@ -506,7 +521,7 @@ export class Flight {
       if (patch) this.lift(now,"transfer");
       else this.loseSupport(now);
     }
-    const sure=Boolean(patch);
+
     const view=this.depthView;
     if (patch && this.spatial) {
       patch=this.selected={...patch};
@@ -514,9 +529,24 @@ export class Flight {
       if (shift && patch.kind==="desk" && this.deskTime===view.stamp) {
         patch=this.selected={...patch,x:patch.x+shift.x,y:patch.y+shift.y};
       }
-      const measured=view && supportRange(view,patch);
-      const prior=old?.id===patch.id ? old.range : null;
-      patch.range=measured==null ? prior ?? this.z.p :
+      if (patch.kind==="desk" && this.contact==="desk" && this.contactFrame && this.camera.last) {
+        // Attach the displayed sole to the previous video frame. Expiring a
+        // depth map must never restore coordinates from its capture time.
+        const step=this.camera.between(this.contactFrame,this.camera.last);
+        const x=this.x.p+(step?.x ?? 0),y=this.y.p+(step?.y ?? 0);
+        const linked=shift && patch.site && patch.site===old.site && this.deskTime===view.stamp;
+        const gain=linked ? 1-Math.exp(-dt/deskLease) : 0;
+        patch=this.selected={...patch,x:x+gain*(patch.x-x),
+          y:y+gain*(patch.y-y)};
+      }
+      if (this.contact==="desk" && (patch.x<=0 || patch.x>=1 || patch.y<=0 || patch.y>=1)) {
+        this.loseSupport(t,"outOfView");
+        this.desk=this.candidate=null;
+        patch=this.selected=null;
+      }
+      const measured=view && patch && supportRange(view,patch);
+      const prior=old && old.id===patch?.id ? old.range : null;
+      if (patch) patch.range=measured==null ? prior ?? this.z.p :
         prior==null ? measured : blend(prior,measured,12,dt);
     }
     const size = this.spatial ? bodyHeight : stage ? .53 : patch?.size ?? (patch?.kind === "desk" ? .225 :
@@ -553,7 +583,7 @@ export class Flight {
       this.pursuit.hold ??= {x:this.x.p,y:this.y.p};
       this.hover=this.pursuit.hold;
     }
-    const ready = !preparing && !visit && !cover && sure && this.mode === "auto" && !this.command && now > this.blockUntil;
+    const ready = !preparing && !visit && !cover && Boolean(patch) && this.mode === "auto" && !this.command && now > this.blockUntil;
     let settled = ready && patch;
     const idle = {x: .5 + .29*Math.sin(.71*t), y: .38 + .15*Math.cos(.93*t)};
     const cursor = this.pointer?.until > now ? this.pointer : null;
@@ -562,7 +592,7 @@ export class Flight {
     // and an ongoing investigation retain their own targets.
     const observed=view && this.space.activity.find(p=>t-p.seen<.34 &&
       p.seen-p.since>=.16 && p.left>.005 && p.right<.995);
-    const subject=cursor?.manual ? cursor : this.pursuit?.target || hand ||
+    const subject=cursor?.manual || cursor?.planned ? cursor : this.pursuit?.target || hand ||
       (cursor && observed && !body ? observed : cursor) || interest || body?.face || observed;
     const look=subject || idle;
     const aim=subject && view && fixation(subject,plane,view,aspect);
@@ -708,6 +738,7 @@ export class Flight {
       this.z.p = z;
       this.x.v = this.y.v = this.z.v = 0;
     }
+    this.contactFrame=this.contact==="desk" ? this.camera.last : null;
     this.angle = blend(this.angle,
       this.landed ? -Math.atan(patch.slope/aspect) : 0, 19, dt);
     this.crouch = blend(this.crouch, 0, 9, dt);

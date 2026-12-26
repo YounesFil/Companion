@@ -35,16 +35,25 @@ function fitFootprint(p,map) {
     error+=residual*residual;
   }
   if (error/n>8 || Math.abs(at(0,0)-center)>5) return null;
-  return {...p,depth:center/255,slope:-a/b,revalidated:true,localFit:true};
+  return {...p,site:undefined,depth:center/255,slope:-a/b,revalidated:true,localFit:true};
 }
 
 // A ranked search can move to a neighboring grid cell while the original
 // point still lies on the same plane. Revalidate that point against fresh
 // depth before moving the feet. A missing proposal requires an independent local plane fit.
 export function selectPatch(patches, prior, person, hands, depth) {
-  const clear = patches.filter(d => clearFootprint(d,person,hands));
+  const clear = patches.filter(d => (!d.continuation ||
+    (prior?.planted && depth && depth.stamp-prior.observedAt<=.65)) &&
+    clearFootprint(d,person,hands));
   const tracked=prior?.site && clear.find(p=>p.site===prior.site);
   if (tracked) return tracked;
+  // Only the occupied location may accept a replacement pin. A continuation
+  // cannot initiate a landing or renew a lost patch indefinitely.
+  if (prior?.planted) {
+    const replacement=clear.find(p=>p.site && Math.abs(p.x-prior.x)<.035 &&
+      Math.abs(p.y-prior.y)<.035 && Math.abs(p.depth-prior.depth)<.08);
+    if (replacement) return replacement;
+  }
   // An equally plausible free area elsewhere is no reason to jump seats.
   const same = prior && clear.find(p => Math.abs(prior.x-p.x)<.01 &&
     Math.abs(prior.y-p.y)<.01 && Math.abs(prior.depth-p.depth)<.12);
@@ -71,7 +80,7 @@ export function selectPatch(patches, prior, person, hands, depth) {
       if (neighbor && dz>=9 && error<9 && drift<.08)
         return {...neighbor,site:undefined,x:prior.x,y:prior.y,depth:z/255};
       if (!neighbor && dz>=9 && error<6 && drift<.045)
-        return {...prior,slope:slope*depth.height/depth.width,depth:z/255,revalidated:true};
+        return {...prior,site:undefined,slope:slope*depth.height/depth.width,depth:z/255,revalidated:true};
     }
   }
   return clear[0] || null;

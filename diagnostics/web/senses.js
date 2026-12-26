@@ -147,6 +147,7 @@ export class Senses {
     this.previousHands=[];
     this.current=this.source=this.blockedSince=this.suspect=null;
     this.fallback=false;
+    this.sceneDue=false;
     this.refinement=null;
     this.refineAfter=0;
     this.frames=[];
@@ -291,6 +292,8 @@ export class Senses {
         this.flight.space.clear();
         this.flight.scan=this.flight.scoutAt=this.flight.visits=null;
         this.flight.sites.clear();
+        this.flight.camera.reset();
+        this.flight.supportMap=null;
         this.flight.unstableSites=[];
         this.flight.recover=this.flight.pursuit=null;
         this.flight.supports.clear();
@@ -308,6 +311,7 @@ export class Senses {
         this.report("interpret","Checking scene");
       }
     }
+    this.flight.camera.push(this.current,t);
     const handGap=this.hands.length ? this.budget.interval("hands",t) : this.busyPose ? .18 : .095;
     if (this.ready && !this.busy && t-this.last.hands>=handGap) {
       this.last.hands=t;
@@ -346,7 +350,7 @@ export class Senses {
     const reference=this.current;
     const pending=this.pending;
     const temporal=this.temporal && route==="depth";
-    const support=route==="depth" && this.flight.contact==="desk" && this.flight.candidate;
+    const support=route==="depth" && this.flight.footprint(reference);
     const prompt=temporal ? promptFor(this.flight.space,stamp-this.handStamp<.135 ? this.hands : [],stamp) : "";
     pending.add(route);
     try {
@@ -455,7 +459,9 @@ export class Senses {
     if (!send || this.frames.length<3) return;
     const positions=this.frames.every(f=>f.palm) ? this.frames.flatMap(({palm})=>
       [palm.x,palm.y].map(x=>Math.max(0,Math.min(100,Math.round(100*x))))) : [];
-    const capture={kind:this.flight.contact,touch:this.flight.touchTime,x:state.x,y:state.y,
+    const free=!this.attention.inquiry && !this.flight.command && !this.flight.space.cover;
+    const options=free && !this.sceneDue ? this.attention.goals.options(this.attention,t) : [];
+    const capture={options,kind:this.flight.contact,touch:this.flight.touchTime,x:state.x,y:state.y,
       stamp:t,reference:this.current,tracks:this.flight.space.snapshot(t),positions};
     const batch=new Uint8Array(data.length*3);
     this.frames.forEach((frame,i)=>batch.set(frame.data,i*data.length));
@@ -466,10 +472,16 @@ export class Senses {
     const {signal}=this.controller;
     const pending=this.pending;
     pending.add("review");
+    const goals=this.attention.goals;
+    if (capture.options?.length) goals.question={stamp:capture.stamp,options:capture.options};
     const mode=capture.kind==="desk" ? "surface" : capture.kind || "flying";
     try {
+      const {energy,curiosity,trust}=this.flight.drives || {};
+      const drives=[energy,curiosity,trust].map(n=>Math.round(Math.max(0,Math.min(1,n))*100));
       const response=await fetch("/review",{method:"POST",body:frame.data,cache:"no-store",
         headers:{"Content-Type":"application/octet-stream","X-Companion":this.token,
+          "X-Drives":capture.options?.length ? JSON.stringify(drives) : "",
+          "X-Tracks":JSON.stringify((capture.options || []).map(o=>o.row)),
           "X-Contact":mode,"X-Frames":"3","X-Palms":(capture.positions || []).join(","),"X-Width":String(frame.width),"X-Height":String(frame.height)},
         signal:AbortSignal.any([signal,AbortSignal.timeout(10000)])});
       if (signal.aborted) return;
@@ -486,6 +498,12 @@ export class Senses {
       const t=clock();
       if (t-capture.stamp>2.2 || change(capture.reference,this.current).cut) {
         this.report("interpret","Discarded stale view");
+        return;
+      }
+      this.sceneDue=Boolean(review.objective);
+      if (review.objective) {
+        const proposed=goals.propose(review.objective,capture.options,capture.stamp,t);
+        this.report("interpret",proposed ? "Evaluating visual target" : "No visual target");
         return;
       }
       this.retryAt=t+(this.busyPose ? 4 : 1.9);
@@ -518,6 +536,7 @@ export class Senses {
       this.report("model","SmolVLM · CPU");
       this.report("interpret","GPU unavailable");
     } finally {
+      if (goals) goals.question=null;
       pending.delete("review");
     }
   }

@@ -62,19 +62,74 @@ function translation(reference,current,rx,ry) {
   const inliers=votes.filter(v=>Math.hypot(v.dx-dx,v.dy-dy)<1.5);
   if(inliers.length<Math.max(5,.6*votes.length) ||
       !inliers.some(v=>v.x<80) || !inliers.some(v=>v.x>80))return null;
-  return {dx,dy,x:dx/160,y:dy/90};
+  const offset=4*(dy*160+dx);
+  let xx=0, xy=0, yy=0, xt=0, yt=0;
+  // Refine the winning translation between texels. Keep the discrete shift
+  // for the depth raster so the foreground boundary never gets interpolated.
+  for (const p of inliers) {
+    for(let v=-2;v<=2;v++) for(let u=-2;u<=2;u++) {
+      const k=4*((p.y+v)*160+p.x+u)+1, j=k+offset;
+      const t=reference[k]-current[j];
+      if(Math.abs(t)>35) continue;
+      const gx=(reference[k+4]-reference[k-4]+current[j+4]-current[j-4])*.25;
+      const gy=(reference[k+640]-reference[k-640]+current[j+640]-current[j-640])*.25;
+      xx+=gx*gx;xy+=gx*gy;yy+=gy*gy;xt+=gx*t;yt+=gy*t;
+    }
+  }
+  const det=xx*yy-xy*xy;
+  const fx=det>1e5 ? (yy*xt-xy*yt)/det : 0;
+  const fy=det>1e5 ? (xx*yt-xy*xt)/det : 0;
+  const refine=Math.hypot(fx,fy)<.85;
+  return {dx,dy,x:(dx+(refine?fx:0))/160,y:(dy+(refine?fy:0))/90};
 }
 
-export function registerDepth(map,current) {
-  const shift=cameraShift(map?.reference,current);
-  if(!shift || (!shift.dx && !shift.dy) || map.width!==160 || map.height!==90)return map;
-  const data=new Uint8Array(14400),reference=new Uint8Array(57600);
-  for(let y=Math.max(0,-shift.dy);y<Math.min(90,90-shift.dy);y++){
-    const start=y*160+Math.max(0,-shift.dx),end=(y+1)*160-Math.max(0,shift.dx);
-    const dst=start+shift.dy*160+shift.dx;
-    data.set(map.data.subarray(start,end),dst);
-    reference.set(map.reference.subarray(start*4,end*4),dst*4);
+// The same frame object travels with each asynchronous depth request.
+// Weak keys let the browser release thumbnails as soon as their jobs finish.
+export class CameraPath {
+  constructor() {
+    this.reset();
   }
+
+  reset() {
+    this.poses=new WeakMap();
+    this.last=null;
+  }
+
+  push(frame,t) {
+    if (!frame || this.last===frame) return;
+    const old=this.poses.get(this.last);
+    const step=old && t>old.t && t-old.t<.2 && cameraShift(this.last,frame);
+    const pose=step ? {x:old.x+step.x,y:old.y+step.y,origin:old.origin,t} :
+      {x:0,y:0,origin:Symbol(),t};
+    this.poses.set(frame,pose);
+    this.last=frame;
+  }
+
+  between(a,b) {
+    const from=this.poses.get(a),to=this.poses.get(b);
+    if (!from || !to || from.origin!==to.origin || from.t>to.t) return cameraShift(a,b);
+    const x=to.x-from.x,y=to.y-from.y;
+    return {x,y,dx:Math.round(x*160),dy:Math.round(y*90)};
+  }
+}
+
+export function registerDepth(map,current,shift=cameraShift(map?.reference,current)) {
+  if (!shift || !map.reference) return map;
+  const {width,height}=map;
+  const dx=Math.round(shift.x*width),dy=Math.round(shift.y*height);
+  if (Math.abs(dx)>=width || Math.abs(dy)>=height) return null;
+  if (!dx && !dy && !shift.dx && !shift.dy) return shift.x || shift.y ? {...map,shift} : map;
+  // Camera thumbnails always use 160x90. Depth retains the input aspect.
+  const move=(src,w,h,stride,u,v)=>{
+    const dest=new Uint8Array(src.length);
+    for(let y=Math.max(0,-v);y<Math.min(h,h-v);y++){
+      const start=y*w+Math.max(0,-u),end=(y+1)*w-Math.max(0,u);
+      dest.set(src.subarray(start*stride,end*stride),(start+v*w+u)*stride);
+    }
+    return dest;
+  };
+  const data=move(map.data,width,height,1,dx,dy);
+  const reference=move(map.reference,160,90,4,shift.dx,shift.dy);
   return {...map,data,reference,shift};
 }
 

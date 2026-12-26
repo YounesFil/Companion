@@ -1,4 +1,8 @@
 """Experimental camera geometry backend with the existing SAM silhouette path."""
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from time import monotonic
+
 import cv2
 
 from .room import normalize_inverse
@@ -9,9 +13,10 @@ from .world import World, square_pixels
 
 class Spatial(Temporal):
     transport = False
+    geometry_width = 294
 
     def init_depth(self):
-        self.geometry = Geometry()
+        self.geometry = Geometry(width=self.geometry_width)
         self.world = World()
 
     def reset(self):
@@ -31,23 +36,74 @@ class Spatial(Temporal):
 class Hybrid(Spatial):
     """Refresh the 3D map at keyframes and validate every footprint with VDA."""
     transport = True
+    geometry_width = 224
 
     def init_depth(self):
         super().init_depth()
+        self.refresh = ThreadPoolExecutor(max_workers=1, thread_name_prefix="geometry")
+        self.pending = None
+        self.foreground = self.torch.cuda.Stream(priority=-1)
+        self.compute = self.torch.cuda.Stream()
+        self.compute.wait_stream(self.torch.cuda.current_stream())
+        self.depth_size = 238
         Temporal.init_depth(self)
 
     def reset(self):
+        # Cache writes must finish before a new view can reuse the model.
+        if self.pending is not None:
+            self.pending.exception()
+            self.pending = None
+        self.queued = None
+        self.history_gray = []
         super().reset()
         Temporal.reset(self)
         self.phase = 0
 
+    def dispatch(self):
+        if self.queued is not None:
+            self.started, scene, rgb = self.queued
+            self.queued = None
+            self.pending = self.refresh.submit(self.reconstruct, scene, rgb)
+
+    def reconstruct(self, scene, rgb):
+        with self.torch.cuda.stream(self.compute):
+            z, confidence, pose, k = self.geometry.infer(rgb)
+        gray = cv2.cvtColor(cv2.resize(rgb, z.shape[::-1]), cv2.COLOR_RGB2GRAY)
+        h, w = rgb.shape[:2]
+        scene.update(gray, z, confidence, pose, square_pixels(k, gray.shape, w/h))
+        return scene
+
+    def accept_refresh(self):
+        if self.pending is None or not self.pending.done():
+            return
+        scene = self.pending.result()
+        self.pending = None
+        frames, self.history_gray = self.history_gray, []
+        if len(frames)>4 or monotonic()-self.started>.65:
+            self.phase = 0
+            return
+        # Replay the intervening observations before publishing the map.
+        # A delayed result must never revive a pin released by the controller.
+        for gray in frames:
+            scene.advance(gray)
+        if self.world.anchor is None or self.world.serial != scene.serial:
+            scene.anchor = None
+        scene.serial = self.world.serial
+        self.world = scene
+
     def depth(self, rgb):
-        if not self.phase or len(self.world.uv)<12:
+        if self.world.gray is None:
             super().depth(rgb)
             self.phase = 3
         else:
-            size = self.world.gray.shape[::-1]
-            self.world.advance(cv2.cvtColor(cv2.resize(rgb,size),cv2.COLOR_RGB2GRAY))
+            self.accept_refresh()
+            gray = cv2.cvtColor(cv2.resize(rgb,self.world.gray.shape[::-1]),cv2.COLOR_RGB2GRAY)
+            if self.pending is None and (self.phase<=0 or len(self.world.uv)<12):
+                self.queued = monotonic(), deepcopy(self.world), rgb.copy()
+                self.phase = 6
+            elif self.pending is not None and len(self.history_gray)<5:
+                self.history_gray.append(gray)
+            self.world.advance(gray)
             self.phase -= 1
         return Temporal.depth(self,rgb)
 
@@ -63,3 +119,18 @@ class WorldStream(Stream):
 
 class HybridStream(WorldStream):
     factory = Hybrid
+
+    def _infer(self, rgb, view, prompt, occupied):
+        # Finish the visible frame before dispatching speculative geometry.
+        # Give subsequent depth and mask kernels priority over queued geometry.
+        model = self.model
+        model.foreground.wait_stream(model.torch.cuda.current_stream())
+        with model.torch.cuda.stream(model.foreground):
+            result = super()._infer(rgb, view, prompt, occupied)
+        with self.lock:
+            model.dispatch()
+        return result
+
+    def close(self):
+        super().close()
+        self.model.refresh.shutdown(wait=True)

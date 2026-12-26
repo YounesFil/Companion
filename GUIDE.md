@@ -237,3 +237,15 @@ The second command selects a trace. Use the same file and SHA-256 for paired run
 The runner samples public video at 6 Hz, advances flight at 30 Hz and calls attention at 10 Hz. At each decision the report lists recent recognized candidates with IDs, observation counts and decision reasons. For scored candidates the current policy exposes the utility terms. The older policy adapter estimates the first applicable constraint before selection. It is specific to the earlier controller. A row marked engaged can include preflight gaze. Arrived indicates that a viewpoint was reached at least once. Neither proves current visual alignment.
 
 This isolated test excludes live model scheduling, vision-language responses, human landmarks, visual motion registration and rendering. Use the browser benchmark separately for those effects.
+
+## Evaluating a session
+
+Open the [local preview with counters](http://127.0.0.1:8767/?measure=1) and choose **Start camera**. The counters stay in this tab and reset on a new feed or aspect change. Stop the camera to keep the last displayed values. Starting a cold spatial preview can delay depth while the models load. After 35 seconds without a temporal request the server unloads the temporal worker, including its geometry model.
+
+- Depth time counts render intervals with a recent depth map. A fresh map can still be wrong.
+- Perched time and departures describe controller state. Some departures are deliberate.
+- Visual watch counts time the reviewer’s selected track directs attention from the current position. Model trips counts new inspection goals assigned to the reviewer. A goal can be interrupted before takeoff.
+
+The local Qwen reviewer compares three composites. When tracks are available, it can choose a numbered track to watch or inspect. The controller checks that the same track is still visible and computes a viewpoint from current geometry. A proposal can expire or fail a clearance check. Other decisions use programmed rules. The SmolVLM fallback supplies only a coarse category. No policy is trained during a session.
+
+For a useful comparison, keep input resolution and the hardware load constant. Include a quiet period, a turn, a shoulder movement, a hand crossing and a reframe. Report missing contact and false contact alongside motion error. Neither high render throughput nor longer contact establishes realistic behavior.

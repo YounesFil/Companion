@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {Flight} from "../diagnostics/web/flight.js";
 import {bodyHeight,cameraDistance,cameraShift,fixation,plane,receiverBelow,registerDepth,
   turnToward,unproject} from "../diagnostics/web/spatial.js";
-import {visibleDepth} from "../diagnostics/web/room.js";
+import {selectPatch,visibleDepth} from "../diagnostics/web/room.js";
 
 const aspect=16/9;
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-7);
@@ -73,4 +73,53 @@ test("a missing site releases the pin before falling back to image motion",()=>{
   assert.equal(flight.candidate.site,3);
   flight.registerSupport({stamp:1.2,patches:[{site:4}]});
   assert.equal(flight.candidate.site,undefined);
+});
+
+
+test("local plane confirmation is time limited and cannot start a landing",()=>{
+  const patch={x:.5,y:.75,width:.15,height:.1,slope:0,depth:.7,site:8,continuation:true};
+  const prior={...patch,observedAt:0,planted:true};
+  const depth={...map(),stamp:.3};
+  assert.equal(selectPatch([patch],null,null,[],depth),null);
+  assert.equal(selectPatch([patch],prior,null,[],depth),patch);
+  depth.stamp=.7;
+  assert.equal(selectPatch([patch],prior,null,[],depth),null);
+});
+
+test("a pan longer than one depth search transports the outgoing footprint",()=>{
+  const f=new Flight(true);
+  let seed=15;
+  const src=Uint8Array.from({length:57600},()=>{
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    return seed>>>24;
+  });
+  f.camera.push(src,0);
+  f.contact="desk";
+  f.candidate={x:.4,y:.6,depth:.5,planted:true};
+  f.supportMap={reference:src,stamp:0};
+  let frame;
+  for (let i=1;i<=4;i++) {
+    frame=new Uint8Array(src.length);
+    const shift=i*5*4;
+    for (let y=0;y<90;y++)
+      frame.set(src.subarray(y*640,(y+1)*640-shift),y*640+shift);
+    f.camera.push(frame,i/30);
+  }
+  const point=f.footprint(frame);
+  close(point.x,.525);
+  close(point.y,.6);
+  f.registerSupport({reference:frame,stamp:4/30,patches:[]});
+  close(f.candidate.x,point.x);
+  f.camera.reset();
+  assert.equal(f.footprint(frame),null);
+});
+
+test("camera translation respects the independent depth and video resolutions",()=>{
+  const reference=new Uint8Array(57600);
+  const depth={width:160,height:120,reference,data:new Uint8Array(19200)};
+  reference[(160*30+20)*4]=100;
+  depth.data[160*40+20]=201;
+  const result=registerDepth(depth,null,{dx:0,dy:3,x:0,y:3/90});
+  assert.equal(result.reference[(160*33+20)*4],100);
+  assert.equal(result.data[160*44+20],201);
 });

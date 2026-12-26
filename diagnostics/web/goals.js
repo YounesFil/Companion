@@ -74,12 +74,88 @@ export class Goals {
     return {reason:"outscored",utility,motives,goal,cost};
   }
 
+  // A request-local index prevents the model from inventing a track or
+  // issuing a command. Keep the identity and generation in this scene only.
+  options(m,t) {
+    const percent=x=>Math.round(Math.min(1,Math.max(0,x))*100);
+    const tracks=[...m.interests.values()].filter(p=>t-p.t<=.35 && p.hits>=3 && p.kind!=="detail");
+    return tracks.slice(0,6).map(p=>{
+      const last=m.experience.get(p.id);
+      const outcome=last?.since===p.since ? last.reason : "new";
+      const row=[p.kind,percent(p.x),percent(p.y),Math.min(100,Math.round(10*(t-p.since))),
+        percent(p.motion),outcome];
+      return {id:p.id,since:p.since,row};
+    });
+  }
+
+  // A pending visual question reserves only the next inspection decision.
+  // It must never freeze an ongoing trip, evade a command or stall tracking.
+  awaiting(m,t) {
+    const q=this.question;
+    return q && t-q.stamp<2.2 && q.options.some(o=>{
+      const p=m.interests.get(o.id);
+      return p && p.since===o.since && t-p.t<=.35;
+    });
+  }
+
+  propose(objective,options,stamp,now=stamp) {
+    this.proposal=null;
+    const match=/^(watch|inspect) ([1-6])$/.exec(objective);
+    const option=match && options[Number(match[2])-1];
+    if (!option || now<stamp || now-stamp>2.2) return false;
+    this.proposal={...option,action:match[1],stamp,accepted:now};
+    return true;
+  }
+
+  resolve(m,f,t) {
+    const plan=this.proposal;
+    if (!plan) return null;
+    const p=m.interests.get(plan.id);
+    if (!p || p.since!==plan.since || p.kind!==plan.row[0] || t-plan.accepted>6 ||
+        t-p.t>.35 || p.t<plan.stamp || m.experience.get(plan.id)?.t>=plan.stamp) {
+      this.proposal=null;
+      return null;
+    }
+    const goal=plan.action==="inspect" && f.viewpoint(p,t);
+    if (plan.action==="inspect" && !goal) {
+      this.proposal=null;
+      this.remember(m,p.id,t,"blocked",false);
+      return null;
+    }
+    const cost=goal ? distance(f,goal) : 0;
+    if (plan.action==="watch" || cost<.13 || cost>1.1) {
+      plan.began ??= t;
+      if (t-plan.began>1.6) {
+        this.remember(m,p.id,t,"observed",true);
+        this.proposal=null;
+        return null;
+      }
+      m.look(f,p,t);
+      f.pointer.planned=true;
+      f.pointer.until=Math.min(f.pointer.until,p.t+.35);
+      this.reason="visual observation";
+      return {watching:true};
+    }
+    if (t<this.pauseUntil || (f.landed && t-f.touchTime<2)) {
+      this.reason="pending inspection";
+      return {watching:true};
+    }
+    this.proposal=this.pending=null;
+    return {p,goal,planned:true};
+  }
+
   select(m,f,t,resting) {
     const blocked=this.constraint(m,f,t,resting);
     if (blocked) {
       this.reason=blocked;
-      if (blocked==="manual") this.pending=null;
+      if (blocked==="manual") this.pending=this.proposal=null;
       return null;
+    }
+    const proposed=this.resolve(m,f,t);
+    if (proposed) return proposed;
+    if (this.awaiting(m,t)) {
+      this.reason="awaiting review";
+      return {watching:true};
     }
     let best=null;
     const threshold=.83+.25*Number(f.landed);
@@ -134,7 +210,7 @@ export class Goals {
     if (m.experience.size>=24) m.experience.delete(m.experience.keys().next().value);
     const p=m.interests.get(id);
     const point=p && {x:p.x,y:p.y};
-    m.experience.set(id,{t,reward:Number(reward),reason,point});
+    m.experience.set(id,{t,since:p?.since,reward:Number(reward),reason,point});
   }
 
   finish(m,f,task,t,reason) {
@@ -179,9 +255,9 @@ export class Goals {
     return t-task.rival.first>=.2 && p.t>task.rival.seen ? best : null;
   }
 
-  startInquiry(m,f,t,{p,goal}) {
+  startInquiry(m,f,t,{p,goal,planned=false}) {
     m.advice=null;
-    f.pursuit=m.inquiry={id:p.id,since:p.since,start:t,target:p,goal,until:t+6,
+    f.pursuit=m.inquiry={planned,id:p.id,since:p.since,start:t,target:p,goal,until:t+6,
       range:1+.14*m.random(),dwell:.7+m.curiosity*1.4};
     m.express("Interested","Watching "+p.kind,"Something caught my eye.");
     return true;
@@ -201,7 +277,7 @@ export class Goals {
       (f.pursuit!==task && "interrupted") || (t>task.until && "timeout") ||
       (!p || t-p.t>=.58 || p.since!==task.since ? "lost" : null);
     if (stop) return this.finish(m,f,task,t,stop);
-    const better=this.challenger(m,f,t,task,p);
+    const better=!task.planned && this.challenger(m,f,t,task,p);
     if (better) {
       this.remember(m,task.id,t,"yielded",Boolean(task.arrived));
       this.reasons.set(task.id,{reason:"yielded"});

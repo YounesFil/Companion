@@ -2,6 +2,8 @@
 import cv2
 import numpy as np
 
+from .surfaces import SurfaceMap, confirm_footprint
+
 
 def unproject(uv, depth, k, pose):
     u, v = np.rint(uv).astype(int).T
@@ -69,6 +71,8 @@ class World:
         self.mode = "initial"
         self.keyframe = True
         self.serial = 0
+        self.surfaces = SurfaceMap()
+        self.surface = False
         self.center = self.span = self.cloud = None
         self.residual = None
         self.trusted = False
@@ -138,6 +142,13 @@ class World:
                 self.anchor = None
         self.gray, self.pose, self.k = gray, pose, k
         self.depth = depth
+        # A delayed keyframe is advanced to the latest image before rank().
+        # Check the pin against its depth while both share a timestamp.
+        if self.anchor is not None and self.project_anchor() is None:
+            self.anchor = None
+        if not self.trusted:
+            self.surfaces.clear()
+        self.surfaces.add(depth, confidence, k, pose)
         self.snapshot()
         if len(self.uv)<100:
             mask = (confidence >= np.percentile(confidence, 25)).astype(np.uint8)
@@ -156,7 +167,7 @@ class World:
         h, w = self.gray.shape
         stable = self.age >= 5
         pixels = self.uv[stable][:48] / [w,h]
-        return dict(mode=self.mode, tracks=int(np.sum(stable)), trusted=self.trusted,
+        return dict(mode=self.mode, surface=self.surface and self.anchor is not None, tracks=int(np.sum(stable)), trusted=self.trusted,
                     validation=self.validation, pose=self.pose.round(6).tolist(),
                     focal=[float(self.k[0,0]/w), float(self.k[1,1]/h)],
                     anchor=self.anchor is not None, points=pixels.round(4).tolist(),
@@ -193,8 +204,22 @@ class World:
         if len(self.uv)<12 or not self.trusted:
             self.anchor = None
         self.gray = gray
+        if self.trusted:
+            self.surfaces.advance()
+        else:
+            self.surfaces.clear()
 
-    def rank(self, patches, transport=False, occupied=None):
+    def project_anchor(self):
+        h, w = self.gray.shape
+        pos, z = project(self.anchor, self.k, self.pose)
+        u, v = np.rint(pos[0]).astype(int)
+        if not (0 <= u < w and 0 <= v < h and z[0] > 0):
+            return None
+        if self.keyframe and abs(self.depth[v,u]-z[0]) >= .06*z[0]:
+            return None
+        return pos[0]/[w,h]
+
+    def rank(self, patches, transport=False, occupied=None, measured=None):
         # Reproject the original site. A fresh measured footprint must still
         # contain it. Never create a landing surface from stored geometry.
         h,w = self.gray.shape
@@ -212,10 +237,13 @@ class World:
                              and abs(p["y"]-y0)<p["height"]*.26),
                             key=lambda p: (p["x"]-x0)**2+(p["y"]-y0)**2, default=None)
         if self.anchor is not None:
-            pos,z = project(self.anchor,self.k,self.pose)
-            u,v = np.rint(pos[0]).astype(int)
-            if 0<=u<w and 0<=v<h and z[0]>0 and (not self.keyframe or abs(self.depth[v,u]-z[0])<.06*z[0]):
-                x,y = pos[0]/scale
+            position = self.project_anchor()
+            if position is not None:
+                x,y = position
+                if preferred is None and transport and occupied is not None and abs(x-x0)<.06 and abs(y-y0)<.06:
+                    local = confirm_footprint(measured, x, y, d0)
+                    if local is not None:
+                        return [dict(local,site=self.serial), *patches]
                 for p in patches:
                     if abs(x-p["x"])<p["width"]*.24 and abs(y-p["y"])<p["height"]*.26:
                         if preferred is not None and (abs(x-x0)>.04 or abs(y-y0)>.04):
@@ -225,7 +253,10 @@ class World:
                             site = dict(p,x=float(x),y=float(y),site=self.serial)
                         return [site]+[q for q in patches if q is not p]
         self.anchor = None
-        if self.keyframe and patches and np.count_nonzero(self.age>=3)>=12:
+        self.surface = False
+        if transport and occupied is not None and preferred is None:
+            preferred = confirm_footprint(measured, x0, y0, d0)
+        if (patches or preferred is not None) and np.count_nonzero(self.age>=3)>=12:
             if transport and occupied is not None and preferred is None:
                 return patches
             p = preferred or patches[0]
@@ -234,7 +265,10 @@ class World:
             uv = np.array([[x,y]])*scale
             if np.any(uv<0) or np.any(np.rint(uv)>=scale):
                 return patches
-            self.anchor = unproject(uv,self.depth,self.k,self.pose)
+            self.anchor = self.surfaces.intersect((x,y), self.gray.shape, self.k, self.pose)
+            if self.anchor is None:
+                return patches
+            self.surface = True
             if transport:
                 return [dict(p,x=x,y=y,site=self.serial)]+[q for q in patches if q is not p]
         return patches

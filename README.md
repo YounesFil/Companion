@@ -6,7 +6,7 @@ The browser tracks the person and renders the glider with Three.js. A local Pyth
 
 **Current limitations.** The character can hover for long periods, lose its perch during movement and appear on the wrong side of a hand. Depth is relative. The glider has a fixed size in relative scene units. Its projected size and gaze depend on estimated depth and an assumed field of view. The optional 3D view shows sparse estimates from recent frames. It cannot tell whether an unseen surface is still there.
 
-The optional hybrid tracker estimates camera motion from image features. It fits a pose on one set of landmarks, selects a candidate on another and checks reprojection on a third. If the check fails, it discards the 3D anchor and continues looking for visible support. The tracker assumes square source pixels. The estimated camera parameters are used for tracking. Rendering still uses a fixed field of view.
+The optional hybrid tracker estimates camera motion from image features. It fits a pose on one set of landmarks, selects a candidate on another and checks reprojection on a third. If the check fails, it discards the 3D anchor and continues looking for visible support. The tracker fits small planes to 3D samples from up to three recent keyframes. It checks each occupied location against current depth before reusing an anchor. A missing surface proposal can be bridged for up to 650 ms with a fresh local plane fit. Hand and shoulder contacts use separate tracking. The tracker assumes square source pixels. The estimated camera parameters are used for tracking. Rendering still uses a fixed field of view.
 
 ## Run the baseline
 
@@ -31,7 +31,7 @@ Start on the island and click to guide the glider without opening the camera. To
 | --- | --- |
 | [Capture](companion/capture.py) and [browser input](diagnostics/web/portrait.js) | Timestamp frames, track poses and match local clothing features |
 | [Optional spatial tracking](companion/world.py) | Track a bounded set of 3D landmarks and check reprojection against image motion |
-| [Attention](diagnostics/web/mind.js) and [goal selection](diagnostics/web/goals.js) | Rank observed targets by movement, novelty, energy, familiarity and travel cost |
+| [Attention](diagnostics/web/mind.js) and [goal selection](diagnostics/web/goals.js) | Choose among tracked targets using a local visual proposal when available and a programmed ranking otherwise |
 | [Flight](diagnostics/web/flight.js) | Check clearance, choose reachable viewpoints and manage contact |
 | [Rendering](diagnostics/web/habitat.js) | Draw the glider, adapt its appearance and composite the scene |
 
@@ -39,7 +39,7 @@ Start on the island and click to guide the glider without opening the camera. To
 
 I use two types of replay. [Browser replay](tests/video_replay.py) feeds video through the application and measures rendering, tracking and contact. [Decision replay](tests/decision_replay.mjs) gives the controller the same recorded model outputs and a fixed random seed to isolate changes in behavior.
 
-In a 55-second Chrome run with [the earlier controller](https://github.com/YounesFil/Companion/tree/dfa53c0) on the VOT2018 cat1 sequence with the hybrid backend and an RTX 4080 Laptop GPU, the page averaged 52 frames per second. The controller reported seven departures from surfaces and about 16 seconds of slow movement in the air. The video has no labels for safe landing sites. These measurements describe controller behavior. They cannot establish that a landing looked convincing or measure camera-to-display delay.
+A matching anchor ID can still slide across the image. I check foot displacement against visible background motion, monitor how often depth is available and count interrupted approaches. The clips lack ground truth for safe landings, and the controller can reduce apparent sliding by spending less time perched. See [evaluation limits](GUIDE.md#evaluating-a-session) for what the counters measure.
 
 ## Tests
 

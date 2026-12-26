@@ -57,20 +57,32 @@ export function followEdge(source, image, patch) {
     }
   }
   if (contrast<15*13) return null;
+  const costs=new Float32Array(63);
   let best=13, match=null;
   for (let v=-3;v<=3;v++) for (let u=-4;u<=4;u++) {
     let cost=.65*(Math.abs(u)+Math.abs(v));
     const offset=4*(v*w+u);
     for (const [i,value] of samples) {
       cost+=Math.abs(value-gray(image.data,i+offset))/samples.length;
-      if (cost>=best) break;
     }
+    costs[(v+3)*9+u+4]=cost;
     if (cost<best) {
       best=cost;
-      match={x:patch.x+u/w,y:patch.y+v/h};
+      match={u,v};
     }
   }
-  return match;
+  if (!match) return null;
+  // Subpixel minimum of the local photometric error. A discrete winner
+  // alone moves the rendered foot by a full tracking texel at a time.
+  const {u,v}=match,k=(v+3)*9+u+4;
+  const refine=step=>{
+    if (best===.65*(Math.abs(u)+Math.abs(v))) return 0;
+    const left=costs[k-step],right=costs[k+step];
+    const curvature=left+right-2*costs[k];
+    return curvature>0 ? .5*(left-right)/curvature : 0;
+  };
+  return {x:patch.x+(u+(Math.abs(u)<4 ? refine(1) : 0))/w,
+    y:patch.y+(v+(Math.abs(v)<3 ? refine(9) : 0))/h};
 }
 
 export class Portrait {
