@@ -1,3 +1,4 @@
+import {PairTracker} from "./tracks.js";
 import {Goals} from "./goals.js";
 // The interpreter can bias one choice. Only current local observations can
 // supply a target. Flight owns contact, steering and immediate collision reflexes.
@@ -70,6 +71,9 @@ export class Attention {
     this.lastTarget=null;
     this.clearAfter=-Infinity;
     this.motionTrack=this.handTrack=null;
+    this.palms=new PairTracker();
+    this.handTracks=[];
+    this.handsAt=-Infinity;
     this.motionSerial=0;
     this.interests=new Map();
     this.experience=new Map();
@@ -237,6 +241,33 @@ export class Attention {
       since:same ? old.since : t,motion:same ? Math.min(1,d*10+.55*old.motion) : 0});
   }
 
+  observeHands(hands,sides,t,aspect) {
+    if (t<=this.handsAt) return [];
+    this.handsAt=t;
+    const measurements=hands.map((points,i)=>{
+      const p=points[9],q=points[0];
+      return {x:p.x,y:p.y,right:sides[i],size:Math.max(.01,Math.hypot((p.x-q.x)*aspect,p.y-q.y))};
+    });
+    const next=this.palms.update(measurements,t,aspect);
+    for (const old of this.handTracks) {
+      if (!next.some(p=>p.id===old.id)) this.interests.delete("hand"+old.id);
+    }
+    this.handTracks=next;
+    for (const p of next) this.offer("hand"+p.id,p,"hand",.82,t);
+    return next;
+  }
+
+  observePeople(people,t) {
+    for (const p of people) {
+      const center={x:(p.left+p.right)/2,y:(p.top+p.bottom)/2,since:p.since};
+      this.offer("person"+p.owner,center,"company",.74,t);
+    }
+    for (const id of this.interests.keys()) {
+      if (id.startsWith("person") && !people.some(p=>"person"+p.owner===id))
+        this.interests.delete(id);
+    }
+  }
+
   observeHand(point,t) {
     if (!point || t<=this.handTrack?.t) return;
     const old=this.handTrack;
@@ -249,11 +280,11 @@ export class Attention {
     this.expire(t);
     const near=q=>Math.hypot((q.x-spot.x)*aspect,q.y-spot.y);
     // Corroborate existing evidence without refreshing its position or age.
-    const hand=this.handTrack;
+    const hand=this.handTracks.reduce((a,b)=>!a || near(a)>near(b) ? b : a,this.handTrack);
     const entity=space.activity.find(q=>t>=q.seen && t-q.seen<.28 &&
       q.right-q.left<.65 && spot.x>=q.left-.035 && spot.x<=q.right+.035 &&
       spot.y>=q.top-.06 && spot.y<=q.bottom+.06);
-    const owner=hand && t-hand.t<.16 && near(hand)<.2 ? "hand" :
+    const owner=hand && t-hand.t<.16 && near(hand)<.2 ? (hand.id ? "hand"+hand.id : "hand") :
       entity ? "entity"+entity.id : null;
     if (owner && this.interests.has(owner)) {
       const p=this.interests.get(owner);
@@ -285,7 +316,7 @@ export class Attention {
     const focus=space.focus(t);
     for (const p of space.snapshot(t)) offer("object"+p.id,p,focus?.id===p.id ? focus.item : "object",.62);
     if (hands.length) this.observeHand(hands[0][9],t);
-    if (head && t-(this.interests.get("company")?.t ?? -Infinity)>.16) offer("company",{x:(head.left+head.right)/2,y:(head.top+head.bottom)/2},"company",.66);
+    if (head && head.owner==null && t-(this.interests.get("company")?.t ?? -Infinity)>.16) offer("company",{x:(head.left+head.right)/2,y:(head.top+head.bottom)/2},"company",.66);
     if (spot?.energy>.09) offer("motion",spot,"movement",.35+.35*spot.energy);
     const groups=new Map();
     for (const [x,y] of world?.points || []) {
@@ -314,7 +345,7 @@ export class Attention {
     if (!flight.motionSpot) this.spot = null;
     // Pose and depth complete independently. Reuse each pose at most once.
     this.expire(now);
-    if (person?.face && flight.sampleTime>(this.interests.get("company")?.t ?? -Infinity)) {
+    if (person?.face && person.owner==null && flight.sampleTime>(this.interests.get("company")?.t ?? -Infinity)) {
       this.offer("company",person.face,"company",.74,flight.sampleTime);
     }
     const hand = person?.hands.find(p => p.y < person.face.y + .1);

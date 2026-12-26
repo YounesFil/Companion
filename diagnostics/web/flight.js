@@ -132,12 +132,13 @@ export class Flight {
 
   // Track each side independently so a disappearing patch cannot reset
   // the age of a second, already observed landing site.
-  trackSites(pose,stamp,possible,person) {
+  trackSites(pose,stamp,possible,person,witness) {
     for (const side of ["right","left"]) {
       const old=this.sites.get(side);
       const options=[pose?.[side],...pose?.bands?.[side] || []].filter(possible);
       const cost=p=>{
-        const deviation=old ? Math.abs(p.x-old.x)*this.aspect+Math.abs(p.y-old.y) : 0;
+        const prior=side===this.side && witness || old;
+        const deviation=prior ? Math.abs(p.x-prior.x)*this.aspect+Math.abs(p.y-prior.y) : 0;
         const offset=Math.abs((p.offset ?? 0)-(old?.offset ?? .04));
         return deviation+offset*.55-.04*p.confidence;
       };
@@ -167,8 +168,14 @@ export class Flight {
     }
   }
 
-  observe(pose, stamp, now, head, person) {
+  observe(pose, stamp, now, head, person, heads, witness) {
     if (!this.live || stamp <= this.sampleTime || stamp > now || now-stamp > ageLimit) return;
+    if (pose?.owner!=null && pose.owner!==this.owner) {
+      if (this.contact==="shoulder") this.loseSupport(now,"personChanged");
+      this.owner=pose.owner;
+      this.perch=this.raw=this.recover=this.side=null;
+      this.sites.clear();
+    }
     const gap = stamp - this.sampleTime;
     const continuous = gap<=ageLimit || this.corroborated(now) ||
       (this.raw?.measured && gap<=.15 && this.perch);
@@ -181,13 +188,14 @@ export class Flight {
       head={left:face.x-.23*span,right:face.x+.23*span,
         top:face.y-.4*span*this.aspect,bottom:face.y+.24*span*this.aspect};
     }
-    this.space.protect(head,stamp);
+    this.space.protect(head,stamp,heads);
     const extent=this.spatial ? this.projectedSize : Math.max(this.landed ? this.scale : 0,shoulderSize(pose?.span,this.aspect));
     const safe=this.space.barriers(now,extent*(this.landed ? 1 : 1.07),this.aspect);
     const possible = point => point && point.confidence >= .44 &&
       point.x > .08 && point.x < .92 && point.y > .27 && point.y < .94 &&
       !safe.some(b=>point.x>b.left && point.x<b.right && point.y>b.top && point.y<b.bottom);
-    this.trackSites(pose,stamp,possible,person);
+    const cloth=this.contact==="shoulder" && continuous && this.perch && witness;
+    this.trackSites(pose,stamp,possible,person,cloth);
     const home=this.recover?.until>now ? this.recover : null;
     let side=this.side;
     if (!this.sites.has(side) || (!this.landed && !this.selected && this.sites.size>1)) {
@@ -230,6 +238,18 @@ export class Flight {
       y: old ? track(old.y, next.y, .0024, gap, moving) : next.y,
       slope: old ? track(old.slope, next.slope, .055*aspect, gap) : next.slope,
     };
+    if (cloth && old && next.measured && possible({...next,...cloth})) {
+      // The segmented band constrains height, but its center can slide
+      // sideways between poses. Transport along the measured tangent.
+      const dx=cloth.x-next.x;
+      const edge=next.y+next.slope*dx;
+      if (Math.abs(dx)<=.07*pose.span && Math.abs(edge-cloth.y)<.025) {
+        this.perch.x=cloth.x;
+        this.perch.y=blend(cloth.y,edge,8,gap);
+        this.perch.vx=(cloth.x-old.x)*aspect/gap;
+        this.perch.vy=(cloth.y-old.y)/gap;
+      }
+    }
   }
 
   footprint(frame) {

@@ -136,7 +136,11 @@ export class Portrait {
         this.busy = false;
         const age = Math.max(0,performance.now()-data.stamp);
         this.latency = this.latency ? .82*this.latency + .18*age : age;
-        this.patch=this.onPose(data.pose, data.stamp, data.person, data.head);
+        // Compare observations at their capture times. A newer display
+        // frame must never be used as the source of a delayed pose fit.
+        const witness=this.anchor && this.pending && this.patch ?
+          followEdge(this.anchor,this.pending,this.patch) : null;
+        this.patch=this.onPose(data.pose, data.stamp, data.person, data.head, data.heads, witness);
         this.anchor=this.patch && this.pending;
         this.reference=shoulderSample(this.pending,this.patch);
         this.pending=null;

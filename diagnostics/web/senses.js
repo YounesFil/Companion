@@ -165,6 +165,7 @@ export class Senses {
     this.reset();
     this.budget=new AnalysisBudget(clock());
     this.temporal=Boolean(document.querySelector('meta[name="temporal"]'));
+    this.detectorReady=false;
     this.objects=Boolean(document.querySelector('meta[name="objects"]'));
     this.viewId=crypto.randomUUID();
     if (this.temporal) this.report("depth","Starting GPU depth");
@@ -200,7 +201,7 @@ export class Senses {
       this.previousHandStamp=this.handStamp;
       this.handStamp=stamp;
       this.hands=data.hands;
-      if (this.hands.length) this.attention.observeHand(this.hands[0][9],stamp);
+      const tracks=this.attention.observeHands(this.hands,data.sides,stamp,this.aspect);
       this.flight.space.observePalm(this.hands[0]?.[9],stamp);
       const surfaces=[];
       this.hands.forEach((points,i)=>{
@@ -215,7 +216,7 @@ export class Senses {
             extension:shape.extension.map((v,k)=>.65*v+.35*gpu.shape.extension[k])};
         }
         const patch=palmSurface(points,shape,this.aspect);
-        if (patch) surfaces.push(patch);
+        if (patch && tracks[i]) surfaces.push({...patch,id:"palm-track-"+tracks[i].id});
       });
       this.flight.supports.observe(surfaces,stamp,this.aspect);
       if (data.detail) this.refine(data.detail,this.hands[0][0],stamp);
@@ -360,12 +361,13 @@ export class Senses {
           "X-Width":String(frame.width),"X-Height":String(frame.height),
           ...(support ? {"X-Footprint":[support.x,support.y,support.depth].join(",")} : {}),
           ...(temporal ? {"X-View":this.viewId,"X-Prompt":prompt} : {})},
-        signal:AbortSignal.any([signal,AbortSignal.timeout(temporal ? 90000 : 6000)]),
+        signal:AbortSignal.any([signal,AbortSignal.timeout(temporal || (route==="objects" && !this.detectorReady) ? 90000 : 6000)]),
       });
       if (signal.aborted || response.status===429) return;
       if (!response.ok) throw Error("Model unavailable");
       if (route==="objects") {
         const {objects}=await response.json();
+        this.detectorReady=true;
         if (signal.aborted || clock()-stamp>.32) return;
         const plane=referencePlane;
         this.flight.space.observeActivity(objects,stamp,this.aspect,this.depth,plane);
@@ -488,9 +490,9 @@ export class Senses {
       this.retryAt=clock()+1;
       if (response.status===429) return;
       if (!response.ok) throw Error("Reviewer unavailable");
-      const {review}=await response.json();
+      const {review,engine}=await response.json();
       if (signal.aborted) return;
-      this.report("model","Qwen3-VL 4B");
+      this.report("model","Qwen3-VL "+engine);
       if (!review) {
         this.report("interpret","Starting GPU");
         return;
@@ -503,7 +505,9 @@ export class Senses {
       this.sceneDue=Boolean(review.objective);
       if (review.objective) {
         const proposed=goals.propose(review.objective,capture.options,capture.stamp,t);
-        this.report("interpret",proposed ? "Evaluating visual target" : "No visual target");
+        const plan=goals.proposal;
+        const label=plan?.row[0]==="company" ? "face" : plan?.row[0];
+        this.report("interpret",proposed ? "Proposed "+plan.action+" · "+label : "No visual target");
         return;
       }
       this.retryAt=t+(this.busyPose ? 4 : 1.9);
@@ -584,7 +588,8 @@ export class Senses {
       state.patch?.kind,Math.floor(state.z*10),state.landed].join("/");
     if (key===this.lastMask) return;
     this.lastMask=key;
-    const mask=matte({depth:this.flight.depthView,layer:this.layer,thumbnail:this.current,person:this.person,face,head,
+    const people=t-space.peopleStamp<.22 ? space.people : [];
+    const mask=matte({people,depth:this.flight.depthView,layer:this.layer,thumbnail:this.current,person:this.person,face,head,
       time:t,handStamp:this.handStamp,previousHands:this.previousHands,previousHandStamp:this.previousHandStamp,
       hands:this.hands,aspect:this.aspect,span:this.flight.span,state});
     this.habitat.occlusion(mask,visibleDepth(this.flight.depthView,this.current));

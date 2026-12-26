@@ -12,6 +12,19 @@ MODEL = ROOT / "articulation/hand.onnx"
 DIGEST = "db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c"
 
 
+def cuda_runtime():
+    # ORT skips DLL preloading when torch appears in sys.modules. Importing
+    # here also waits for a concurrent depth loader to finish importing it.
+    packages = str(ROOT / "Lib/site-packages")
+    if packages not in sys.path:
+        sys.path.append(packages)
+    import torch
+    if not torch.cuda.is_available():
+        raise RuntimeError("PyTorch CUDA unavailable")
+    import onnxruntime as ort
+    return ort
+
+
 class HandRegressor:
     def __init__(self):
         if hashlib.sha256(MODEL.read_bytes()).hexdigest() != DIGEST:
@@ -23,8 +36,7 @@ class HandRegressor:
         sys.path.insert(0, str(MODEL.parent))
         lib = ROOT / "Lib/site-packages/torch/lib"
         self.dll_dir = os.add_dll_directory(str(lib))
-        import onnxruntime as ort
-        ort.preload_dlls(directory=str(lib), msvc=False)
+        ort = cuda_runtime()
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
         options.inter_op_num_threads = 1

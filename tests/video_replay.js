@@ -62,11 +62,18 @@ function measure(s,t) {
   }
   if (motion.space.active(t).length) stats.objects=(stats.objects||0)+dt;
   if (motion.space.focus(t)) stats.labeled=(stats.labeled||0)+dt;
+  if (t-motion.space.peopleStamp<.22 && motion.space.people.length===2)
+    stats.twoFaces=(stats.twoFaces||0)+dt;
+  if (t-senses.handStamp<.135 && senses.hands.length===2)
+    stats.twoHands=(stats.twoHands||0)+dt;
+  if (attention.goals?.reason==="visual observation")
+    stats.modelWatch=(stats.modelWatch||0)+dt;
   const task=motion.pursuit;
   if (task?.moving && Number.isFinite(task.target.z)) stats.ranged=(stats.ranged||0)+dt;
   if (task && task!==inquiry) stats.choices=(stats.choices||0)+1;
   if (task?.moving && !counted.has(task)) {
     counted.add(task);
+    if (task.planned) stats.modelTrips=(stats.modelTrips||0)+1;
     stats.approach=(stats.approach||0)+1;
     const key=["movement","hand","detail","company"].includes(task.target.kind) ? task.target.kind : "object";
     stats[key]=(stats[key]||0)+1;

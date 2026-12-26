@@ -6,7 +6,7 @@ import sys
 import cv2
 import numpy as np
 
-from .articulation import ROOT
+from .articulation import ROOT, cuda_runtime
 
 MODEL = ROOT / "detector/yolox.onnx"
 DIGEST = "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"
@@ -81,8 +81,7 @@ class Detector:
         sys.path.insert(0, str(ROOT / "articulation"))
         lib = ROOT / "Lib/site-packages/torch/lib"
         self.dll_dir = os.add_dll_directory(str(lib))
-        import onnxruntime as ort
-        ort.preload_dlls(directory=str(lib), msvc=False)
+        ort = cuda_runtime()
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
         self.session = ort.InferenceSession(str(MODEL), options, providers=[

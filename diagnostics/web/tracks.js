@@ -103,3 +103,68 @@ export function associate(previous,observations,stamp,aspect) {
   }
   return matches;
 }
+
+// Up to two observations per worker. Find the least-cost one-to-one
+// assignment, allowing either measurement to begin a new trajectory.
+// Coordinates, velocity and scale are the only history, never face features.
+export class PairTracker {
+  constructor() {
+    this.next=1;
+    this.visible=[];
+  }
+
+  update(points,t,aspect) {
+    if (points.length>2) throw new RangeError("Expected at most two observations");
+    const previous=this.visible.filter(p=>t>p.t && t-p.t<.24);
+    const costs=points.map(q=>previous.map(p=>{
+      const dt=t-p.t;
+      const predicted=predict(p,dt);
+      const radius=Math.max(q.size,p.size);
+      const reach=radius+dt;
+      const distance=Math.hypot((predicted.x-q.x)*aspect,predicted.y-q.y);
+      const scale=Math.abs(Math.log(q.size/p.size));
+      const side=q.right==null ? 0 : Math.abs(p.right-q.right);
+      return distance/reach+scale*.5+side;
+    }));
+    const choices=[-1,...previous.keys()];
+    const assignments=[];
+    for (const a of choices) for (const b of points.length===2 ? choices : [-1]) {
+      if (a===b && a!==-1) continue;
+      const ids=[a,b];
+      const cost=costs.reduce((s,row,i)=>s+(ids[i]===-1 ? 1 : row[ids[i]]),0);
+      assignments.push({ids,cost});
+    }
+    assignments.sort((a,b)=>a.cost-b.cost);
+    const best=assignments[0];
+    this.visible=points.map((q,i)=>{
+      const index=best.ids[i];
+      const ambiguous=assignments.some(a=>a.ids[i]!==index && a.cost-best.cost<.05);
+      const old=!ambiguous && previous[index];
+      if (!old) return {...q,id:this.next++,since:t,t,vx:0,vy:0};
+      const velocity=k=>.5*(old["v"+k]+(q[k]-old[k])/(t-old.t));
+      return {...q,id:old.id,since:old.since,t,vx:velocity("x"),vy:velocity("y")};
+    });
+    return this.visible;
+  }
+}
+
+
+// Keep pose evidence authoritative for contact. A standalone face supplies
+// a current gaze target and exclusion region, never a shoulder or silhouette.
+export function supplementHeads(subjects, boxes, width, height) {
+  const result=subjects.slice();
+  for (const box of boxes) {
+    if (result.length>=2) break;
+    const x=(box.originX+box.width/2)/width, y=(box.originY+box.height/2)/height;
+    const w=box.width/width, h=box.height/height;
+    if (!(w>0 && h>0 && x>0 && x<1 && y>0 && y<1)) continue;
+    const overlaps=result.some(({head,pose})=>{
+      if (!head) return Math.abs(x-pose.face.x)<w && Math.abs(y-pose.face.y)<h;
+      const dx=Math.abs(x-(head.left+head.right)/2);
+      const dy=Math.abs(y-(head.top+head.bottom)/2);
+      return dx<Math.max(w,head.right-head.left)/2 && dy<Math.max(h,head.bottom-head.top)/2;
+    });
+    if (!overlaps) result.push({head:{left:x-w/2,right:x+w/2,top:y-h/2,bottom:y+h/2}});
+  }
+  return result;
+}

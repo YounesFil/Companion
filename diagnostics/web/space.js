@@ -61,11 +61,17 @@ export class Space {
     this.dormant=[];
     this.activityStamp=-Infinity;
     this.head=null;
+    this.people=[];
+    this.peopleStamp=-Infinity;
     this.stamp=this.headStamp=-Infinity;
     this.cover=null;
   }
 
-  protect(head,stamp) {
+  protect(head,stamp,heads=[]) {
+    if (stamp>this.peopleStamp) {
+      this.people=heads;
+      this.peopleStamp=stamp;
+    }
     if (!head || stamp<=this.headStamp) return;
     this.head=head;
     this.headStamp=stamp;
@@ -207,6 +213,9 @@ export class Space {
     if (fresh && layer.order==="contact" && layer.kind==="hand" &&
         !(support?.wrist && contains(layer,support,.05))) boxes.push(layer);
     if (this.head && t-this.headStamp<.42) boxes.unshift(this.head);
+    if (t-this.peopleStamp<.42) {
+      for (const p of this.people) if (p.owner!==this.head?.owner) boxes.push(p);
+    }
     return boxes.map(b=>({
       left:b.left-.47*size/aspect,right:b.right+.47*size/aspect,
       top:b.top-.04*size,bottom:b.bottom+size,

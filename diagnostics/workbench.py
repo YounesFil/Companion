@@ -21,6 +21,7 @@ import numpy as np
 from companion.interpreter import Interpreter
 from companion.objectives import parse_drives, parse_options
 from companion.reviewer import Reviewer, available
+from companion.visual import VisualReviewer, installed
 from companion.room import Room
 
 from companion.capture import Camera, CaptureError
@@ -128,7 +129,7 @@ class Workbench(ThreadingHTTPServer):
         self.studio = Studio()
         self.camera = camera or Camera()
         self.models = {"/depth": Room, "/interpret": Interpreter}
-        self.models["/review"] = Reviewer
+        self.models["/review"] = VisualReviewer if installed() else Reviewer
         from companion.detection import Detector, MODEL
         if MODEL.is_file():
             self.models["/objects"] = Detector
@@ -354,7 +355,7 @@ class Handler(BaseHTTPRequestHandler):
             rgb = sequence[-1]
             cache = self.server.inference
             try:
-                if self.path == "/review" and not available():
+                if self.path == "/review" and not (installed() or available()):
                     return self.result(503, error="GPU model unavailable")
                 if self.path not in cache:
                     cache[self.path] = self.server.models[self.path]()
@@ -374,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
                     context = {"options": options, "drives": drives} if options else {}
                     review = model.review(rgb, self.headers.get("X-Contact", "flying"),
                                           tuple(sequence[:-1]), positions, **context)
-                    return self.result(review=review)
+                    return self.result(review=review, engine="2B" if isinstance(model, VisualReviewer) else "4B")
                 if self.path == "/objects":
                     return self.result(objects=model.infer(rgb))
                 if self.path == "/articulation":

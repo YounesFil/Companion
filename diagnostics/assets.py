@@ -9,6 +9,11 @@ from urllib.request import urlopen
 
 RUNTIME = Path(sys.prefix) / "companion-assets"
 SOURCES = {
+    "blaze_face_short_range.tflite": (
+        "https://storage.googleapis.com/mediapipe-models/face_detector/"
+        "blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+        "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f",
+    ),
     "hand_landmarker.task": (
         "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
         "hand_landmarker/float16/1/hand_landmarker.task",
@@ -42,7 +47,7 @@ PACKAGES = {
     },
 }
 ASSET_NAMES = frozenset(name for package in PACKAGES.values() for name in package) | {
-    "pose_landmarker_lite.task", "hand_landmarker.task"
+    "pose_landmarker_lite.task", "hand_landmarker.task", "blaze_face_short_range.tflite"
 }
 
 

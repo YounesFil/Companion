@@ -249,3 +249,23 @@ Open the [local preview with counters](http://127.0.0.1:8767/?measure=1) and cho
 The local Qwen reviewer compares three composites. When tracks are available, it can choose a numbered track to watch or inspect. The controller checks that the same track is still visible and computes a viewpoint from current geometry. A proposal can expire or fail a clearance check. Other decisions use programmed rules. The SmolVLM fallback supplies only a coarse category. No policy is trained during a session.
 
 For a useful comparison, keep input resolution and the hardware load constant. Include a quiet period, a turn, a shoulder movement, a hand crossing and a reframe. Report missing contact and false contact alongside motion error. Neither high render throughput nor longer contact establishes realistic behavior.
+
+## PyTorch visual review
+
+This optional path runs [Qwen3-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct) in BF16 on CUDA. It uses PyTorch and supporting packages from the temporal and StreamVGGT environments. It needs about 4.3 GB of disk space for the Apache-2.0 weights plus space for libraries. Allow several GB of additional GPU memory alongside tracking.
+
+After setting up the hybrid dependencies, run these commands from the repository root with the server stopped.
+
+```powershell
+..\.venv\Scripts\python.exe -I -m pip install --only-binary=:all: --no-deps --target ..\.venv\visual32\lib transformers==4.57.3 tokenizers==0.22.1 huggingface-hub==0.36.0
+..\.venv\Scripts\python.exe -B -m diagnostics.visual_setup
+..\.venv\Scripts\python.exe -B -m diagnostics.visual_setup --verify-only
+```
+
+The server selects this reviewer on startup when the isolated Transformers directory and weights are present. Rename the sibling environment's `visual32` directory while stopped to return to the llama.cpp setup. The worker loads on demand. A failed request switches to the CPU fallback for the session.
+
+The reviewer checks whether each candidate category appears in the images, then chooses among the remaining numbered tracks. Seeing a category does not verify a specific instance or its location. The browser rechecks the track and decides whether the proposed move is feasible. Scene questions run separately. The 2B path leaves contact faults unclassified. No free-form response can issue a movement command.
+
+The browser uses a [short-range face detector](https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector) alongside pose landmarks. Run `python -B -m diagnostics.assets` in the project environment to update older browser assets. A face without pose landmarks can become a gaze target or route obstacle. It cannot support a landing. The optional `?measure=1` display includes recent face and hand counts.
+
+Add `?measure=1&tracks=1` to the page URL to inspect face boxes and hand centers. The numbers identify short-lived tracks. Amber marks a model proposal under consideration. The overlay is separate from the images sent to the local reviewer.

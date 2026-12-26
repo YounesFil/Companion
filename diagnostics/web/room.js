@@ -220,7 +220,7 @@ function paintHead(mask, face, person, span, aspect) {
 // Motion and the hand tracker run faster than the depth estimator. Reject
 // changed samples before using an old observation to order a palm or object.
 export function matte({depth, thumbnail, layer, hands=[], person, aspect, span, state,
-  face, head, previousHands, previousHandStamp, handStamp, time}) {
+  face, head, people=[], previousHands, previousHandStamp, handStamp, time}) {
   if (time-depth?.stamp > .46) depth=null;
   if (time-handStamp > .135) hands=[];
   span=span || .38;
@@ -290,11 +290,12 @@ export function matte({depth, thumbnail, layer, hands=[], person, aspect, span, 
       }
     }
   }
-  if (head && person) {
+  const regions=people.length ? people : [head].filter(Boolean);
+  for (const region of person ? regions : []) {
     const data=allocate().data;
-    const left=Math.max(0,Math.floor(head.left*width)), right=Math.min(width,Math.ceil(head.right*width));
-    const bottom=Math.min(height,Math.ceil(head.bottom*height));
-    for (let y=Math.max(0,Math.floor(head.top*height));y<bottom;y++) {
+    const left=Math.max(0,Math.floor(region.left*width)), right=Math.min(width,Math.ceil(region.right*width));
+    const bottom=Math.min(height,Math.ceil(region.bottom*height));
+    for (let y=Math.max(0,Math.floor(region.top*height));y<bottom;y++) {
       for (let x=left;x<right;x++) {
         const u=(x+.5)/width, v=(y+.5)/height;
         // Override the conservative silhouette only with fresh, co-located
@@ -306,7 +307,8 @@ export function matte({depth, thumbnail, layer, hands=[], person, aspect, span, 
         data[i]=Math.max(data[i],Math.min(255,alpha*1.5));
       }
     }
-  } else if (face && person && state.z>.89 && sample(person,face.x,face.y)>96) {
+  }
+  if (!regions.length && face && person && state.z>.89 && sample(person,face.x,face.y)>96) {
     const gap=order([face,{x:face.x-.07*span,y:face.y},{x:face.x+.07*span,y:face.y}]);
     if (gap==null || gap>=-12) paintHead(allocate(),face,person,span,aspect);
   }

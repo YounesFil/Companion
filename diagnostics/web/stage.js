@@ -36,9 +36,10 @@ async function post(route, body = {}, keepalive = false) {
   return response;
 }
 
-const portrait = new Portrait((pose, stamp, person, head) => {
+const portrait = new Portrait((pose, stamp, person, head, heads, witness) => {
   if (!live) return;
-  motion.observe(pose, stamp/1000, now(), head, person);
+  motion.observe(pose, stamp/1000, now(), head, person, heads, witness);
+  if (heads && motion.sampleTime===stamp/1000) attention.observePeople(heads,stamp/1000);
   senses.observe(person, stamp/1000);
   const status = !pose ? "Searching for pose" :
     now()-stamp/1000 > .1 ? "Slow tracking" :
@@ -430,6 +431,49 @@ window.addEventListener("pagehide", leave);
 
 // Optional session counters stay in the page. No frame or track history.
 const measureLive=new URLSearchParams(location.search).has("measure");
+// Draw current observations separately so the model never sees diagnostic labels.
+const overlay=new URLSearchParams(location.search).has("tracks") ? document.createElement("canvas") : null;
+if (overlay) {
+  overlay.style.pointerEvents="none";
+  overlay.setAttribute("aria-hidden","true");
+  $("render").after(overlay);
+}
+
+function showTracks(t) {
+  overlay.hidden=!live || closeUp;
+  if (overlay.hidden) return;
+  const width=Math.round(720*motion.aspect),height=720;
+  if (overlay.width!==width || overlay.height!==height) {
+    overlay.width=width;
+    overlay.height=height;
+  }
+  const ctx=overlay.getContext("2d");
+  ctx.clearRect(0,0,width,height);
+  ctx.font="bold 16px system-ui";
+  ctx.lineWidth=2;
+  const label=(x,y,text,id)=>{
+    const chosen=attention.goals.proposal?.id===id;
+    ctx.fillStyle=ctx.strokeStyle=chosen ? "#ffc667" : "#94efd9";
+    const title=chosen ? text+" · "+attention.goals.proposal.action : text;
+    const w=ctx.measureText(title).width+16;
+    x=Math.max(0,Math.min(width-w,x));
+    y=Math.max(26,Math.min(height,y));
+    ctx.fillRect(x,y-26,w,26);
+    ctx.fillStyle="#102321";
+    ctx.fillText(title,x+8,y-7);
+  };
+  if (t-motion.space.peopleStamp<.22) for (const p of motion.space.people) {
+    label(p.left*width,p.top*height,"Face "+p.owner,"person"+p.owner);
+    ctx.strokeRect(p.left*width,p.top*height,(p.right-p.left)*width,(p.bottom-p.top)*height);
+  }
+  for (const p of attention.handTracks) if (t-p.t<.135) {
+    label(p.x*width,p.y*height-14,"Hand "+p.id,"hand"+p.id);
+    ctx.beginPath();
+    ctx.arc(p.x*width,p.y*height,10,0,2*Math.PI);
+    ctx.stroke();
+  }
+}
+
 let session;
 function updateSession(state,t,dt) {
   if (!measureLive || !live) return;
@@ -448,6 +492,8 @@ function updateSession(state,t,dt) {
   const secs=v=>v.toFixed(1)+" s";
   $("session").textContent=[secs(t-session.start)+" elapsed",secs(session.coverage)+" depth",
     secs(session.contact)+" perched",session.exits+" departures",
+    (t-motion.space.peopleStamp<.22 ? motion.space.people.length : 0)+" faces",
+    (t-senses.handStamp<.135 ? senses.hands.length : 0)+" hands",
     secs(session.watch)+" visual watch",session.plans+" model trips"].join(" · ");
 }
 
@@ -471,6 +517,7 @@ function animate(ms) {
   if (live) senses.composite(state,t);
   journal(t);
   habitat.draw(state, live, Math.min(dt,.06), closeUp, turn);
+  if (overlay) showTracks(t);
   updateSession(state,t,dt);
   if (live) senses.review(state,t,$("render"));
   const label = state.mood === "sleepy" ? "Resting" : state.status;
