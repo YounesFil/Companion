@@ -71,7 +71,7 @@ STATIC = {
     "stage.html": "text/html; charset=utf-8",
     "stage.css": "text/css",
     **{name + ".js": "text/javascript" for name in (
-        "stage", "mind", "goals", "glider", "flight", "habitat", "support", "vision-worker", "portrait",
+        "stage", "mind", "goals", "glider", "flight", "habitat", "support", "vision-worker", "face-worker", "portrait",
         "spatial", "affordance", "layers", "space", "tracks", "room", "senses", "optics", "hands", "hand-worker",
     )},
 }

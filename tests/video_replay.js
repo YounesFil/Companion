@@ -8,6 +8,7 @@ const stats={samples:0,poses:0,candidates:0,accepted:0,draws:0,land:0,depart:0,
 const ages=[],durations=[];
 let began,prior,done=false,sourceVideo,timeline,inquiry;
 const counted=new WeakSet();
+const profiler=bench && typeof profileReplay==="function" ? profileReplay(args.get("lane")) : null;
 async function replayStream() {
   sourceVideo?.pause();
   if (began!=null) {
@@ -69,6 +70,7 @@ function measure(s,t) {
   if (attention.goals?.reason==="visual observation")
     stats.modelWatch=(stats.modelWatch||0)+dt;
   const task=motion.pursuit;
+  profiler?.sample(t,task);
   if (task?.moving && Number.isFinite(task.target.z)) stats.ranged=(stats.ranged||0)+dt;
   if (task && task!==inquiry) stats.choices=(stats.choices||0)+1;
   if (task?.moving && !counted.has(task)) {
@@ -123,7 +125,8 @@ function measure(s,t) {
   const p95=a=>a.sort((a,b)=>a-b)[Math.floor(a.length*.95)] || 0;
   Object.assign(stats,{elapsed:t-began,pose95:p95(ages),frame95:p95(durations),fps:stats.draws/(t-began)});
   for (const k in stats) stats[k]=Math.round(stats[k]*100)/100;
-  if (bench) post("metrics",{...stats,strip:Number(Boolean(timeline))});
+  if (profiler) post("metrics",profiler.report());
+  else if (bench) post("metrics",{...stats,strip:Number(Boolean(timeline))});
   else $("hint").textContent="First 19.8 s · "+stats.planted+" s perched · "+(stats.longest || 0)+" s longest · "+(stats.approach||0)+" investigations";
 }
 if (bench) window.addEventListener("error",()=>{stats.errors++;});

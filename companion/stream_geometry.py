@@ -10,6 +10,20 @@ ROOT = Path(__file__).resolve().parents[2] / ".venv/stream"
 DIGEST = "0ef9e440589da4f60445b463aec2174321ecc070cfe7939b14150e2bb0a5ed29"
 
 
+def checkpoint_skeleton(torch, factory):
+    # Linear and convolution weights will be replaced by strict assignment.
+    # Keep the constructor's scalar schedules and normalization buffers real.
+    class EmptyWeights(torch.overrides.TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            options = kwargs or {}
+            if func is torch.empty and options.get("device") is None:
+                options = dict(options, device="meta")
+            return func(*args, **options)
+
+    with EmptyWeights():
+        return factory()
+
+
 class Geometry:
     def __init__(self, width=294, window=12):
         if width % 14 or width < 140 or window < 2:
@@ -30,7 +44,7 @@ class Geometry:
         self.width, self.window = width, window
         if not torch.cuda.is_bf16_supported():
             raise RuntimeError("CUDA with BF16 required")
-        model = StreamVGGT()
+        model = checkpoint_skeleton(torch, StreamVGGT)
         model.load_state_dict(load_file(path), strict=True, assign=True)
         model.track_head = model.point_head = None
         model.aggregator.bfloat16()
@@ -53,10 +67,13 @@ class Geometry:
                         (v[:, :, :stride], v[:, :, -(self.window-1)*stride:]), dim=2)
                         for v in pair)
 
+    def input_size(self, rgb):
+        h, w = rgb.shape[:2]
+        return (self.width, max(1, round(self.width*h/w/14))*14)
+
     def infer(self, rgb):
         torch = self.torch
-        h, w = rgb.shape[:2]
-        shape = (self.width, max(1, round(self.width*h/w/14))*14)
+        shape = self.input_size(rgb)
         if self.shape != shape:
             self.reset()
             self.shape = shape

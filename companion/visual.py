@@ -10,6 +10,7 @@ import time
 
 import numpy as np
 
+from .visual_batch import shared_images
 from .objectives import objective_prompt
 from .reviewer import FIELDS, validate
 from .view_choice import plan
@@ -110,7 +111,7 @@ def infer(processor, model, frames, mode, positions, options, drives, views=()):
             texts.append(processor.apply_chat_template([{"role": "user", "content": content}],
                                                        add_generation_prompt=True, tokenize=False))
         inputs = processor(text=texts, images=images*len(texts), padding=True, return_tensors="pt").to("cuda")
-        with torch.inference_mode():
+        with torch.inference_mode(), shared_images(model, images*len(texts)):
             output = model.generate(**inputs, do_sample=False, max_new_tokens=limit)
         replies = processor.batch_decode(output[:, inputs.input_ids.shape[1]:], skip_special_tokens=True)
         return [reply.strip().lower() for reply in replies]

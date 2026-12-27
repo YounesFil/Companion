@@ -145,3 +145,15 @@ export function contactDrift(patch, projected, aspect) {
   const x=(1+projected.x)/2, y=(1-projected.y)/2;
   return Math.hypot((x-patch.x)*aspect,y-patch.y);
 }
+
+// NDC to WebGL's lower-left origin, including texture filtering at reduced resolution.
+export function compositeRect({min,max},width,height,blur,travel,ratio) {
+  const range = (axis,extent) => {
+    const padding = extent*Math.max(blur[axis],Math.abs(travel[axis])) + 2/ratio;
+    const start = Math.max(0,Math.floor((1+min[axis])*extent/2-padding));
+    const end = Math.min(extent,Math.ceil((1+max[axis])*extent/2+padding));
+    return [Math.min(start,extent),Math.max(0,end-start)];
+  };
+  const [x,w] = range("x",width), [y,h] = range("y",height);
+  return [x,y,w,h];
+}

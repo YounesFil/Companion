@@ -2,6 +2,7 @@ import unittest
 
 import numpy as np
 
+from companion.visual_batch import image_indices, shared_images
 from companion.visual import VisualReviewer, decide
 
 
@@ -46,3 +47,17 @@ class VisualDecisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             model.review(image, "invalid")
         self.assertIsNone(model.process)
+
+
+
+class VisualBatchTests(unittest.TestCase):
+    def test_repeated_prompts_preserve_frame_order_and_distinct_crops(self):
+        a, b, c = [np.zeros((2, 2)) for _ in range(3)]
+        first, order = image_indices([c, a, b, c, a, b, c])
+        self.assertEqual(first, [0, 1, 2])
+        self.assertEqual(order, [0, 1, 2, 0, 1, 2, 0])
+
+    def test_mixed_sizes_and_unique_images_leave_model_untouched(self):
+        a, b = np.zeros((2, 2)), np.zeros((3, 3))
+        with shared_images(None, [a, b, a]), shared_images(None, [a]):
+            pass

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {CameraMatch, measureImage, shadowState, validMatte} from "../diagnostics/web/optics.js";
+import {compositeRect, CameraMatch, measureImage, shadowState, validMatte} from "../diagnostics/web/optics.js";
 
 function fixture(pixel, width = 160, height = 90) {
   const data = new Uint8ClampedArray(width*height*4);
@@ -117,4 +117,15 @@ test("reject unbounded desks, stale supports and implausible lateral, height or 
   for (const change of [{patch:null},{patch:{...desk,width:0}},{x:.54},{y:.22},{y:.8},{z:.6}]) {
     assert.equal(shadowState({...state,...change},16/9),null);
   }
+});
+
+
+test("compositor covers motion, filter taps and reduced-resolution pixels", () => {
+  const bounds={min:{x:-.5,y:-.5},max:{x:.5,y:.5}};
+  const blur={x:.01,y:.04}, travel={x:-.03,y:0};
+  assert.deepEqual(compositeRect(bounds,200,100,blur,travel,.5),[40,17,120,66]);
+  bounds.max={x:3,y:2};
+  assert.deepEqual(compositeRect(bounds,200,100,blur,travel,.5),[40,17,160,83]);
+  bounds.min={x:2,y:1.5};
+  assert.deepEqual(compositeRect(bounds,200,100,blur,travel,.5),[200,100,0,0]);
 });

@@ -1,7 +1,7 @@
 from concurrent.futures import Future
 from time import monotonic
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -72,6 +72,22 @@ class RefreshTests(unittest.TestCase):
         self.model.started = monotonic()
         self.model.history_gray = []
         self.model.pending = Future()
+
+    @patch("companion.spatial.Temporal.depth", return_value="depth")
+    def test_first_depth_does_not_wait_for_geometry(self, depth):
+        model = self.model
+        model.pending = None
+        model.geometry = Mock()
+        model.geometry.input_size.return_value = (224, 126)
+        frame = np.zeros((180, 320, 3), np.uint8)
+        self.assertEqual(model.depth(frame), "depth")
+        model.geometry.infer.assert_not_called()
+        self.assertIsNone(model.world.gray)
+        self.assertIsNot(model.queued[2], frame)
+        model.pending = Future()
+        self.assertEqual(model.depth(frame), "depth")
+        self.assertEqual(model.history_gray[0].shape, (126, 224))
+        self.assertIsNone(model.world.gray)
 
     def test_incomplete_refresh_does_not_block_depth(self):
         original = self.model.world

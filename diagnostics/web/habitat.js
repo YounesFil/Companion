@@ -1,5 +1,5 @@
 import {cameraDistance as distance,plane,turnToward,unproject} from "./spatial.js";
-import {contactDrift} from "./optics.js";
+import {contactDrift, compositeRect} from "./optics.js";
 import * as THREE from "/assets/three.module.min.js";
 import {createGlider} from "./glider.js";
 import {CameraMatch, shadowState, validMatte} from "./optics.js";
@@ -281,6 +281,7 @@ function receiverMaterial() {
 class LiveComposite {
   constructor(renderer) {
     this.renderer = renderer;
+    this.bounds = new THREE.Box3();
     this.camera = new THREE.OrthographicCamera(-1,1,1,-1,0,1);
     this.scene = new THREE.Scene();
     this.uniforms = {
@@ -379,7 +380,7 @@ class LiveComposite {
     texture.needsUpdate = true;
   }
 
-  render(scene,camera,settings,focus,time) {
+  render(scene,camera,settings,focus,time,pivot,contact) {
     const {renderer,uniforms:u} = this;
     const {width,height} = renderer.domElement;
     const ratio = Math.min(1,1920/width,1080/height);
@@ -414,7 +415,19 @@ class LiveComposite {
     renderer.setRenderTarget(this.target);
     try { renderer.render(scene,camera); }
     finally { renderer.setRenderTarget(null); }
-    renderer.render(this.scene,this.camera);
+    // Restrict the final filter to the projected character and shadow.
+    // Clear the full previous frame so motion cannot leave a trail.
+    const bounds = this.bounds.setFromObject(pivot);
+    if (contact.visible) bounds.expandByObject(contact);
+    bounds.applyMatrix4(camera.matrixWorldInverse);
+    if (bounds.max.z >= -camera.near) return renderer.render(this.scene,this.camera);
+    bounds.applyMatrix4(camera.projectionMatrix);
+    const rect = compositeRect(bounds,width,height,u.blur.value,u.travel.value,ratio);
+    renderer.clear();
+    renderer.setScissor(...rect);
+    renderer.setScissorTest(true);
+    try { renderer.render(this.scene,this.camera); }
+    finally { renderer.setScissorTest(false); }
   }
 
   reset() {
@@ -651,7 +664,7 @@ export class Habitat {
     this.camera.position.y = close * (this.pivot.position.y + scale*.06);
     if (live) {
       this.focus = {x,y:y-.42*size/z};
-      this.composite.render(this.scene,this.camera,settings,this.focus,time);
+      this.composite.render(this.scene,this.camera,settings,this.focus,time,this.pivot,this.contact);
     } else {
       this.renderer.render(this.scene, this.camera);
     }

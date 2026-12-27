@@ -2,6 +2,8 @@
 
 import math
 
+from .visual_batch import shared_images
+
 
 def target_images(images, row, view):
     """Each crop follows one trajectory. Unknown earlier positions stay blank."""
@@ -78,7 +80,7 @@ def plan(processor, model, images, options, views):
     if len(yes) != 1 or len(no) != 1:
         raise ValueError("Expected single-token decisions")
     inputs = processor(text=prompts, images=crops, padding=True, return_tensors="pt").to("cuda")
-    with torch.inference_mode():
+    with torch.inference_mode(), shared_images(model, crops):
         logits = model(**inputs, logits_to_keep=1, use_cache=False).logits[:, -1].float()
         scores = (logits[:, yes[0]] - logits[:, no[0]]).reshape(-1, 3).tolist()
     return {"objective": choose(scores, views)}

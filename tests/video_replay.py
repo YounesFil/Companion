@@ -60,6 +60,8 @@ class Replay(Handler):
                         .replace("Camera on", "Public clip")
                         .replace("Allow video in your browser’s camera prompt.", "Loading public footage…"))
                 code += Path(__file__).with_suffix(".js").read_text(encoding="utf8")
+                if getattr(self.server, "profile", False):
+                    code += Path(__file__).with_name("profile_replay.js").read_text(encoding="utf8")
             return self.reply(code.encode(), "text/javascript")
         super().do_GET()
 
@@ -141,9 +143,13 @@ if __name__ == "__main__":
     backend.add_argument("--world", action="store_true")
     backend.add_argument("--hybrid", action="store_true")
     parser.add_argument("--serve", type=int)
+    parser.add_argument("--profile", choices=["pose", "render", "both", "depth", "objects", "full"],
+                        nargs="+", help="One or more timing lanes, after clip names")
     parser.add_argument("--compare", action="store_true")
     parser.add_argument("clips", nargs="*")
     args = parser.parse_args()
+    if args.profile and (args.serve or args.compare or args.old):
+        parser.error("Profiling requires command-line replay of the current build")
     cv2.setNumThreads(1)
     if (args.world or args.hybrid) and (args.compare or args.old):
         parser.error("World geometry requires the current replay")
@@ -155,7 +161,8 @@ if __name__ == "__main__":
             current.finished.wait()
         raise SystemExit
     with server(args.serve or 0, args.old, args.gpu, world=args.world, hybrid=args.hybrid) as host:
-        if args.world or args.hybrid or (not args.serve and args.gpu):
+        host.profile = bool(args.profile)
+        if not host.profile and (args.world or args.hybrid or (not args.serve and args.gpu)):
             host.inference["/temporal"] = host.models["/temporal"]()
         if args.serve:
             print(host.url, flush=True)
@@ -164,4 +171,8 @@ if __name__ == "__main__":
             for name in args.clips or ["johnny","vidyo","meeting"]:
                 if name not in CLIPS or not CLIPS[name].is_file():
                     raise ValueError(name)
-                run(host,name)
+                if args.profile:
+                    for lane in args.profile:
+                        run(host, name+"&lane="+lane, timeout=190)
+                else:
+                    run(host, name, timeout=190)

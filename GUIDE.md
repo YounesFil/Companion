@@ -202,6 +202,18 @@ For command-line measurement, run `..\.venv\Scripts\python.exe -B -m tests.video
 
 The comparison requires an earlier build saved locally. A fresh checkout can run the single-build benchmark with the required fixtures. The local cache uses `../.venv/replay/d18` for the old web directory, conference WebM streams and converted Foreman CIF under `../.venv/replay` from the [Xiph test collection](https://media.xiph.org/video/derf/), plus the existing [SAM 2 gallery](https://github.com/facebookresearch/sam2/tree/main/demo/data/gallery) in the temporal checkout. Exact input names are in [the runner](tests/video_replay.py). Camera motion, occlusion order and physical support still need independent labels. A controller reporting contact does not establish correct placement.
 
+### Measuring pipeline cost
+
+Run from the application directory with the hybrid weights and local footage installed. Place the clip names before the list of timing lanes.
+
+```powershell
+..\.venv\Scripts\python.exe -B -m tests.video_replay --hybrid johnny --profile pose render both depth objects full
+```
+
+Each lane uses a fresh browser. The server keeps models loaded across runs. Repeat in reverse order to check for warm-up or sustained load effects. The 19.8-second window starts at live rendering and excludes model preparation. All lanes retain video decoding and the controller. The first three measure pose with the secondary face detector, WebGL drawing, then both. The depth lane adds camera sampling, hand tracking and the configured depth backend. The objects lane adds general detection. Full runs include visual review.
+
+Times ending in `95` are milliseconds at the 95th percentile. `submit95` measures time spent submitting a draw on the browser thread. GPU completion can occur later. `depth95`, `objects95`, `scene95` and `plan95` include transport and application processing, including unsuccessful attempts. Check the corresponding counts ending in `N`. An absent timing means there were no completed samples. `age95` measures the age of the available depth estimate at display time. `depth` is seconds with any estimate. `onTime` counts pose worker responses within 100 ms, including empty detections. Compare it with `samples` and `poses`. `modelArrivals` counts transitions into the controller's arrival state during a model-directed pursuit. It cannot verify what the creature saw.
+
 ## Spatial preview
 
 Use the following commands from the repository root in separate sessions. Use one GPU preview at a time and stop the previous server with its power button before switching to release model memory. Startup includes SHA-256 integrity checking and model initialization. The first depth request can take tens of seconds. Look for **Hybrid** in Room before evaluating.

@@ -204,7 +204,7 @@ class Stream:
                 depth = model.depth(rgb)
                 preview = cv2.resize(rgb, depth.shape[::-1], interpolation=cv2.INTER_AREA)
                 patches = desk_candidates(depth, preview)
-                if hasattr(model, "world"):
+                if hasattr(model, "world") and model.world.gray is not None:
                     patches = model.world.rank(patches, transport=model.transport,
                                                occupied=occupied, measured=depth)
                 if box is None:

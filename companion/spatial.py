@@ -92,20 +92,23 @@ class Hybrid(Spatial):
         self.world = scene
 
     def depth(self, rgb):
-        if self.world.gray is None:
-            super().depth(rgb)
-            self.phase = 3
-        else:
-            self.accept_refresh()
-            gray = cv2.cvtColor(cv2.resize(rgb,self.world.gray.shape[::-1]),cv2.COLOR_RGB2GRAY)
-            if self.pending is None and (self.phase<=0 or len(self.world.uv)<12):
-                self.queued = monotonic(), deepcopy(self.world), rgb.copy()
-                self.phase = 6
-            elif self.pending is not None and len(self.history_gray)<5:
+        self.accept_refresh()
+        ready = self.world.gray is not None
+        if self.pending is None and (not ready or self.phase <= 0 or len(self.world.uv) < 12):
+            self.queued = monotonic(), deepcopy(self.world), rgb.copy()
+            self.phase = 6
+        # During bootstrap VDA is usable before the first camera pose exists.
+        # Keep intervening frames in the geometry network's pixel coordinates.
+        retain = self.pending is not None and len(self.history_gray) < 5
+        if ready or retain:
+            size = self.world.gray.shape[::-1] if ready else self.geometry.input_size(rgb)
+            gray = cv2.cvtColor(cv2.resize(rgb, size), cv2.COLOR_RGB2GRAY)
+            if retain:
                 self.history_gray.append(gray)
-            self.world.advance(gray)
-            self.phase -= 1
-        return Temporal.depth(self,rgb)
+            if ready:
+                self.world.advance(gray)
+        self.phase -= 1
+        return Temporal.depth(self, rgb)
 
 
 class WorldStream(Stream):
