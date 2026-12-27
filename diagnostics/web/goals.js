@@ -3,6 +3,33 @@
 const distance=(f,p)=>Math.hypot((f.x.p-p.x)*f.aspect,f.y.p-p.y);
 const manual=(f,t)=>f.pointer?.manual && f.pointer.until>t;
 
+// Preserve only current numeric observations while the three frames are
+// buffered. A reappearing track must never inherit another subject's crop.
+export function snapshotTargets(m,t) {
+  const result=new Map();
+  for (const p of m.interests.values()) {
+    if (t-p.t<=.35) result.set(p.id,{since:p.since,x:p.x,y:p.y,z:p.z,t:p.t,vx:p.vx,vy:p.vy,reliability:p.reliability});
+  }
+  return result;
+}
+
+export function candidateViews(options,frames,f,t) {
+  const percent=v=>Math.round(Math.max(0,Math.min(1,v))*100);
+  const units=v=>Math.min(1000,Math.round(v*100));
+  return options.map(({id,since})=>{
+    const history=frames.slice(0,2).flatMap(frame=>{
+      const prior=frame.targets.get(id);
+      return prior?.since===since ? [percent(prior.x),percent(prior.y)] : [-1,-1];
+    });
+    const p=frames[2].targets.get(id);
+    const q=f.viewpoint(p,t);
+    const travel=q && distance(f,q);
+    const allowed=q && travel>=.13 && travel<=1.1;
+    const separation=allowed ? Math.hypot((q.x-p.x)*f.aspect,q.y-p.y) : null;
+    return [...history,units(distance(f,p)),allowed ? units(separation) : -1];
+  });
+}
+
 export class Goals {
   constructor(start) {
     this.start=start;
@@ -86,6 +113,19 @@ export class Goals {
         percent(p.motion),outcome];
       return {id:p.id,since:p.since,row};
     });
+  }
+
+  // Review alternatives during a flight, but reserve at most one next goal.
+  // Only select() can start it after the current inquiry has ended.
+  alternatives(m,f,t) {
+    if (f.command || f.space.cover || f.mode!=="auto" || f.preference!=="auto" || manual(f,t))
+      return [];
+    if (this.proposal) {
+      const p=m.interests.get(this.proposal.id);
+      if (p?.since===this.proposal.since && t-p.t<=.35 && t-this.proposal.accepted<=6) return [];
+      this.proposal=null;
+    }
+    return this.options(m,t).filter(o=>o.id!==m.inquiry?.id);
   }
 
   // A pending visual question reserves only the next inspection decision.

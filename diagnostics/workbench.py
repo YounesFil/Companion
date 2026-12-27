@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 from companion.interpreter import Interpreter
-from companion.objectives import parse_drives, parse_options
+from companion.objectives import parse_drives, parse_options, parse_views
 from companion.reviewer import Reviewer, available
 from companion.visual import VisualReviewer, installed
 from companion.room import Room
@@ -137,6 +137,33 @@ class Workbench(ThreadingHTTPServer):
         self.slots = {path: threading.Lock() for path in self.models}
         self.last_temporal = None
         self.render_slots = threading.BoundedSemaphore(2)
+
+    def prepare(self):
+        """Load the live model instances without creating a camera lease."""
+        if "/temporal" not in self.models:
+            return {}
+        status = {}
+        # Start the separate reviewer first. It can read weights while the
+        # main process initializes depth. Never hold two route locks at once.
+        for route in ("/review", "/temporal", "/objects", "/articulation"):
+            if route not in self.models or (route == "/review" and not installed()):
+                continue
+            with self.slots[route]:
+                try:
+                    if route not in self.inference:
+                        self.inference[route] = self.models[route]()
+                        if route == "/temporal":
+                            self.inference[route].prime()
+                    if route == "/review":
+                        self.inference[route].ready()
+                    status[route] = True
+                except Exception:
+                    # Capture remains available if an optional model fails.
+                    status[route] = False
+                finally:
+                    if route == "/temporal":
+                        self.last_temporal = monotonic()
+        return status
 
     def service_actions(self):
         # The short view timeout erases observations. A longer idle interval
@@ -370,9 +397,12 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         drives = parse_drives(self.headers.get("X-Drives"))
                         options = parse_options(self.headers.get("X-Tracks"))
+                        views = parse_views(self.headers.get("X-Views"), len(options))
                     except (ValueError, RecursionError):
                         return self.result(400)
                     context = {"options": options, "drives": drives} if options else {}
+                    if views and isinstance(model, VisualReviewer):
+                        context["views"] = views
                     review = model.review(rgb, self.headers.get("X-Contact", "flying"),
                                           tuple(sequence[:-1]), positions, **context)
                     return self.result(review=review, engine="2B" if isinstance(model, VisualReviewer) else "4B")
@@ -392,6 +422,9 @@ class Handler(BaseHTTPRequestHandler):
                         result = model.surfaces(rgb, view, prompt)
                 else:
                     result = model.surfaces(rgb) if self.path == "/depth" else model.infer(rgb)
+            except ConnectionError:
+                self.close_connection = True
+                return
             except Exception as error:
                 # A missing graph or runtime must leave capture usable. Do not
                 # expose local paths, model inputs or third-party error text.
@@ -417,6 +450,8 @@ class Handler(BaseHTTPRequestHandler):
             slot.release()
 
     def action(self, body):
+        if self.path == "/prepare":
+            return self.result(models=self.server.prepare())
         if self.path == "/fixture":
             if not self.server.render_slots.acquire(timeout=.25):
                 return self.result(503, error="Preview busy. Try again.")

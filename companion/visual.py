@@ -12,6 +12,7 @@ import numpy as np
 
 from .objectives import objective_prompt
 from .reviewer import FIELDS, validate
+from .view_choice import plan
 
 ROOT = Path(sys.prefix) / "visual32"
 MODEL = ROOT / "model"
@@ -92,13 +93,15 @@ def load_model():
     return processor, model
 
 
-def infer(processor, model, frames, *context):
+def infer(processor, model, frames, mode, positions, options, drives, views=()):
     import torch
     from PIL import Image
 
     images = [Image.fromarray(frame) for frame in frames]
+    if views:
+        return plan(processor, model, images, options, views)
     for image in images:
-        image.thumbnail((224, 224))
+        image.thumbnail((160, 160))
 
     def ask(prompts, limit):
         texts = []
@@ -112,14 +115,17 @@ def infer(processor, model, frames, *context):
         replies = processor.batch_decode(output[:, inputs.input_ids.shape[1]:], skip_special_tokens=True)
         return [reply.strip().lower() for reply in replies]
 
-    return decide(ask, *context)
+    return decide(ask, mode, positions, options, drives)
 
 
 def worker(pipe):
     try:
         processor, model = load_model()
         pipe.send_bytes(b"ready")
-        while pipe.poll(45):
+        # Depth may still be loading. No images have crossed the pipe yet.
+        idle = 120
+        while pipe.poll(idle):
+            idle = 45
             shape, *context = json.loads(pipe.recv_bytes(16384))
             frames = np.frombuffer(pipe.recv_bytes(3*672*672*3), np.uint8).reshape(shape)
             pipe.send_bytes(json.dumps(infer(processor, model, frames, *context)).encode())
@@ -139,7 +145,7 @@ class VisualReviewer:
 
     def ready(self):
         if self.process and not self.process.is_alive():
-            failed = not self.loaded or self.process.exitcode != 0
+            failed = self.process.exitcode != 0
             self.close()
             if failed:
                 raise RuntimeError("Visual worker stopped")
@@ -158,7 +164,7 @@ class VisualReviewer:
                 raise TimeoutError("Visual startup")
         return self.loaded
 
-    def review(self, rgb, mode, history=(), positions=(), options=(), drives=()):
+    def review(self, rgb, mode, history=(), positions=(), options=(), drives=(), views=()):
         if mode not in ("flying", "shoulder", "surface", "palm"):
             raise ValueError("Unknown contact mode")
         if len(history) not in (0, 2) or (options and len(history) != 2):
@@ -166,7 +172,7 @@ class VisualReviewer:
         if not self.ready():
             return None
         frames = np.stack((*history, rgb))
-        self.pipe.send_bytes(json.dumps([frames.shape, mode, positions, options, drives]).encode())
+        self.pipe.send_bytes(json.dumps([frames.shape, mode, positions, options, drives, views]).encode())
         self.pipe.send_bytes(frames.tobytes())
         if not self.pipe.poll(8):
             self.close()

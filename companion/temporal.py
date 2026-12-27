@@ -165,6 +165,19 @@ class Stream:
             self.timer.cancel()
         self.model.reset()
 
+    def prime(self):
+        """Compile first-use kernels on generated pixels, then discard their history."""
+        sample = np.random.default_rng(0).integers(0, 256, (198, 352, 3), dtype=np.uint8)
+        try:
+            self.surfaces(sample, None, "object,.3,.3,.7,.7")
+        finally:
+            with self.lock:
+                if self.timer:
+                    self.timer.cancel()
+                    self.timer = None
+                self.model.reset()
+                self.view = self.previous = None
+
     def surfaces(self, rgb, view, prompt, occupied=None):
         # The HTTP slot admits one request. Preserve CUDA thread state across
         # different browser connections without buffering a queue of frames.

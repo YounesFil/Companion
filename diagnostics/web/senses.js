@@ -1,3 +1,4 @@
+import {candidateViews, snapshotTargets} from "./goals.js";
 import {plane as referencePlane} from "./spatial.js";
 import {reconstruct,palmSurface} from "./affordance.js";
 import {decodeLayer, transport, depthOrder} from "./layers.js";
@@ -147,7 +148,7 @@ export class Senses {
     this.previousHands=[];
     this.current=this.source=this.blockedSince=this.suspect=null;
     this.fallback=false;
-    this.sceneDue=false;
+    this.sceneAfter=0;
     this.refinement=null;
     this.refineAfter=0;
     this.frames=[];
@@ -456,14 +457,17 @@ export class Senses {
     ctx.drawImage(layer,0,0,width,height);
     const palm=t-this.handStamp<.13 && this.hands.length===1 ? this.hands[0][9] : null;
     const data=ctx.getImageData(0,0,width,height).data;
-    this.frames.push({data,t,palm});
+    this.frames.push({data,t,palm,targets:snapshotTargets(this.attention,t)});
     if (this.frames.length>3) this.frames.shift();
     if (!send || this.frames.length<3) return;
     const positions=this.frames.every(f=>f.palm) ? this.frames.flatMap(({palm})=>
       [palm.x,palm.y].map(x=>Math.max(0,Math.min(100,Math.round(100*x))))) : [];
-    const free=!this.attention.inquiry && !this.flight.command && !this.flight.space.cover;
-    const options=free && !this.sceneDue ? this.attention.goals.options(this.attention,t) : [];
-    const capture={options,kind:this.flight.contact,touch:this.flight.touchTime,x:state.x,y:state.y,
+    const goals=this.attention.goals;
+    const options=goals.alternatives(this.attention,this.flight,t);
+    if (!options.length && t<this.sceneAfter) return;
+    if (options.length && this.sceneAfter>0 && t>=this.sceneAfter) options.length=0;
+    const views=candidateViews(options,this.frames,this.flight,t);
+    const capture={options,views,kind:this.flight.contact,touch:this.flight.touchTime,x:state.x,y:state.y,
       stamp:t,reference:this.current,tracks:this.flight.space.snapshot(t),positions};
     const batch=new Uint8Array(data.length*3);
     this.frames.forEach((frame,i)=>batch.set(frame.data,i*data.length));
@@ -483,6 +487,7 @@ export class Senses {
       const response=await fetch("/review",{method:"POST",body:frame.data,cache:"no-store",
         headers:{"Content-Type":"application/octet-stream","X-Companion":this.token,
           "X-Drives":capture.options?.length ? JSON.stringify(drives) : "",
+          "X-Views":JSON.stringify(capture.views),
           "X-Tracks":JSON.stringify((capture.options || []).map(o=>o.row)),
           "X-Contact":mode,"X-Frames":"3","X-Palms":(capture.positions || []).join(","),"X-Width":String(frame.width),"X-Height":String(frame.height)},
         signal:AbortSignal.any([signal,AbortSignal.timeout(10000)])});
@@ -502,15 +507,16 @@ export class Senses {
         this.report("interpret","Discarded stale view");
         return;
       }
-      this.sceneDue=Boolean(review.objective);
+      if (this.attention.goals!==goals) return;
       if (review.objective) {
+        if (!this.sceneAfter) this.sceneAfter=t;
         const proposed=goals.propose(review.objective,capture.options,capture.stamp,t);
         const plan=goals.proposal;
         const label=plan?.row[0]==="company" ? "face" : plan?.row[0];
         this.report("interpret",proposed ? "Proposed "+plan.action+" · "+label : "No visual target");
         return;
       }
-      this.retryAt=t+(this.busyPose ? 4 : 1.9);
+      this.sceneAfter=t+(this.busyPose ? 4 : 1.9);
       const cue=review.activity && this.flight.space.interpret(review,capture.tracks || [],t);
       this.attention.contextualize(review.scene,review.focus,t,cue);
       const direction=confirmedMotion(review.motion,capture.positions);

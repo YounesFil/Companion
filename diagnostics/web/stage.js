@@ -27,7 +27,7 @@ async function post(route, body = {}, keepalive = false) {
   const response = await fetch("/" + route, {
     method:"POST", headers:{"Content-Type":"application/json", "X-Companion":token},
     body:JSON.stringify({owner, ...body}), keepalive, cache:"no-store",
-    signal:keepalive ? undefined : AbortSignal.timeout(12000),
+    signal:keepalive ? undefined : AbortSignal.timeout(route==="prepare" ? 120000 : 12000),
   });
   if (!response.ok) {
     const result = await response.json();
@@ -288,7 +288,10 @@ function frame(image, width, height, time) {
   senses.sample(image,time);
 }
 
+let opening=0;
 function stop() {
+  opening++;
+  $("skipPrepare").hidden=true;
   active?.stop();
   active = null;
   live = false;
@@ -334,13 +337,30 @@ document.addEventListener("click", event => {
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") menu(false);
 });
-$("capture").onclick = () => {
+$("capture").onclick = async () => {
   menu(false);
   $("notice").hidden = true;
   if (active) return stop();
   if (closeUp) inspect(false);
   active = feeds[selected];
   controls();
+  if (document.querySelector('meta[name="temporal"]')) {
+    const request=++opening;
+    $("source").textContent="Preparing GPU";
+    $("hint").textContent="Loading local models before video starts. The first load may take a minute.";
+    $("skipPrepare").hidden=false;
+    try {
+      await Promise.race([post("prepare"),new Promise(resolve=>{
+        $("skipPrepare").onclick=resolve;
+      })]);
+    } catch {
+      // A slow or missing optional model must not disable normal capture.
+    }
+    if (request!==opening || !active || document.hidden || closed) return;
+    $("skipPrepare").hidden=true;
+    $("skipPrepare").onclick=null;
+    controls();
+  }
   active.start();
 };
 $("details").onclick = () => inspect(!closeUp);

@@ -23,7 +23,7 @@ py -3.12 -m venv ..\.venv
 
 Setup downloads browser dependencies and pretrained models. The application processes video locally. Camera access starts with the user's action. See [privacy and retention](PRIVACY.md) and the [setup and diagnostics guide](GUIDE.md).
 
-Start on the island and click to guide the glider without opening the camera. To try tracking, choose **Start camera** and leave perching on **Automatic**. A shoulder and the space beside it should be visible. Use **Stop camera** to release the input.
+Start on the island and click to guide the glider without opening the camera. To try tracking, choose **Start camera** and leave perching on **Automatic**. A shoulder and the space beside it should be visible. Use **Stop camera** to release the input. GPU modes prepare local models before opening the camera. Use **Start now** during preparation to begin with partial tracking.
 
 ## How it works
 

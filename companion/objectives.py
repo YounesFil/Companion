@@ -60,3 +60,23 @@ def objective_prompt(rows, drives):
         + json.dumps(tracks, separators=(',', ':')) + ". "
     )
     return prompt, choices
+
+
+def parse_views(raw, count):
+    """Two past centers in image percent and two projected gaps in image heights × 100."""
+    if not raw:
+        return ()
+    if len(raw) > 384:
+        raise ValueError("Oversized views")
+    rows = json.loads(raw)
+    if not isinstance(rows, list) or len(rows) != count:
+        raise ValueError("Unmatched views")
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 6 or any(type(n) is not int for n in row):
+            raise ValueError("Invalid view")
+        for x, y in (row[:2], row[2:4]):
+            if (x, y) != (-1, -1) and not (0 <= x <= 100 and 0 <= y <= 100):
+                raise ValueError("Invalid prior position")
+        if not (0 <= row[4] <= 1000 and -1 <= row[5] <= 1000):
+            raise ValueError("Invalid projected separation")
+    return rows
