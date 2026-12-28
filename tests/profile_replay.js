@@ -1,6 +1,22 @@
+export function PersonVisits() {
+  const counted=new WeakSet();
+  let prior, start, last;
+  this.count=0;
+  this.sample=(time,task)=>{
+    if (!task || task!==prior || time<last || time-last>.2) start=time;
+    prior=task;
+    last=time;
+    if (task && time-start>=.5 && !counted.has(task)) {
+      counted.add(task);
+      this.count++;
+    }
+  };
+}
+
 // Loaded only by tests.video_replay --profile. Keep the same capture, controller,
 // camera composition and model preparation for every lane.
 function profileReplay(lane) {
+  const visits=new PersonVisits();
   const timings = new Map();
   let observed, lastReason;
   const events=[];
@@ -40,6 +56,13 @@ function profileReplay(lane) {
   };
   return {
     sample(t,task) {
+      const p=attention.interests.get(task?.id);
+      const goal=task?.goal;
+      const close=task?.arrived && task.moving && !task.suspended && p?.kind==="company" &&
+        p.since===task.since && t-p.t<.2 && goal &&
+        Math.hypot(aspect*(motion.x.p-goal.x),motion.y.p-goal.y)<=.055 &&
+        Math.abs(motion.z.p-(goal.z ?? task.range))<.07;
+      visits.sample(sourceVideo.currentTime,close ? task : null);
       const goals=attention.goals;
       if (observed!==goals) {
         observed=goals;
@@ -63,7 +86,7 @@ function profileReplay(lane) {
       await post("metrics",this.report());
     },
     report() {
-      const summary = {modelArrivals,onTime:ages.filter(age=>age<=100).length};
+      const summary = {personVisits:visits.count,modelArrivals,onTime:ages.filter(age=>age<=100).length};
       if (firstDepth != null) summary.firstDepth = +firstDepth.toFixed(3);
       for (const key of ["fps","elapsed","pose95","frame95","samples","poses","profiles","bands","planted",
         "depth","tracked","modelTrips","errors","inside","twoFaces"]) summary[key]=stats[key]||0;

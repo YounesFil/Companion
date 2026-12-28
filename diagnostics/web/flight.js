@@ -597,7 +597,7 @@ export class Flight {
     }
     if (near || cover || this.command || this.mode!=="auto" || patch?.wrist ||
         now>this.pursuit?.until) this.pursuit=null;
-    const visit=this.pursuit?.moving ? this.pursuit : null;
+    const visit=this.pursuit?.moving && !this.pursuit.suspended ? this.pursuit : null;
     const preparing=this.pursuit && !this.landed;
     if (preparing && !visit) {
       this.pursuit.hold ??= {x:this.x.p,y:this.y.p};

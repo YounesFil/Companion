@@ -64,13 +64,13 @@ function measure(s,t) {
   }
   if (motion.space.active(t).length) stats.objects=(stats.objects||0)+dt;
   if (motion.space.focus(t)) stats.labeled=(stats.labeled||0)+dt;
-  if (t-motion.space.peopleStamp<.22 && motion.space.people.length===2)
+  if (t-motion.space.peopleStamp<.22 && motion.space.people.length>=2)
     stats.twoFaces=(stats.twoFaces||0)+dt;
   if (t-senses.handStamp<.135 && senses.hands.length===2)
     stats.twoHands=(stats.twoHands||0)+dt;
   if (attention.goals?.reason==="visual observation")
     stats.modelWatch=(stats.modelWatch||0)+dt;
-  const task=motion.pursuit;
+  const task=motion.pursuit?.suspended ? null : motion.pursuit;
   profiler?.sample(t,task);
   if (task?.moving && Number.isFinite(task.target.z)) stats.ranged=(stats.ranged||0)+dt;
   if (task && task!==inquiry) stats.choices=(stats.choices||0)+1;

@@ -134,6 +134,7 @@ export class Senses {
   }
 
   reset() {
+    this.cameraHistory=[];
     this.worker?.terminate();
     this.worker=null;
     this.ready=this.busy=this.busyPose=false;
@@ -160,6 +161,10 @@ export class Senses {
     this.habitat.occlusion(null);
     this.preview(null);
     for (const ctx of [this.audit,this.small,this.detail,this.input,this.palms]) ctx.canvas.width=ctx.canvas.width;
+  }
+
+  cameraAt(t) {
+    return this.cameraHistory.findLast(p=>p.t<=t+.001 && t-p.t<.05);
   }
 
   start(flight, attention, aspect) {
@@ -275,7 +280,7 @@ export class Senses {
         const onBody=sameFrame && mask.data[Math.floor(spot.y*mask.height)*mask.width+
           Math.floor(spot.x*mask.width)]>=128;
         const owner=onBody && this.flight.pose?.owner;
-        this.attention.observeMotion(space,spot,t,this.aspect,owner ? "person"+owner : null);
+        this.attention.observeMotion(space,spot,t,this.aspect,owner ? this.attention.people.visible.get(owner) : null);
       }
     }
     if (t-this.last.light >= (this.busyPose ? .18 : .128)) {
@@ -302,6 +307,7 @@ export class Senses {
         this.flight.scan=this.flight.scoutAt=this.flight.visits=null;
         this.flight.sites.clear();
         this.flight.camera.reset();
+        this.cameraHistory=[];
         this.flight.supportMap=null;
         this.flight.unstableSites=[];
         this.flight.recover=this.flight.pursuit=null;
@@ -321,6 +327,8 @@ export class Senses {
       }
     }
     this.flight.camera.push(this.current,t);
+    this.cameraHistory.push(this.flight.camera.poses.get(this.current));
+    if (this.cameraHistory.length>24) this.cameraHistory.shift();
     const handGap=this.hands.length ? this.budget.interval("hands",t) : this.busyPose ? .18 : .095;
     if (this.ready && !this.busy && t-this.last.hands>=handGap) {
       this.last.hands=t;

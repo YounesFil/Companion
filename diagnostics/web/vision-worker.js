@@ -99,7 +99,8 @@ self.onmessage = async ({data: {bitmap, stamp, sequence}}) => {
         return {pose,head,bodyWidth:width,person:compactMask(mask)};
       }).filter(p=>p.head || p.pose);
     });
-    const subjects=supplementHeads(observed,await boxes,bitmap.width,bitmap.height);
+    const detected=supplementHeads(observed,await boxes,bitmap.width,bitmap.height,5);
+    const subjects=detected.slice(0,2);
     const positions=subjects.map(({pose,head,bodyWidth})=>({
       x:pose ? pose.face.x : (head.left+head.right)/2,
       y:pose ? pose.face.y : (head.top+head.bottom)/2,
@@ -117,6 +118,9 @@ self.onmessage = async ({data: {bitmap, stamp, sequence}}) => {
       pose.since=selected.since;
     }
     const heads=people.filter(p=>p.head).map(p=>({...p.head,owner:p.id,since:p.since}));
+    // Extra rectangles are current barriers. They have no physical track.
+    for (const {head} of detected.slice(2))
+      heads.push({...head,owner:-heads.length-1,since:stamp/1000});
     if (head) head.owner=primary;
     postMessage({kind: "observation", stamp, sequence, pose, person, head, heads});
   } catch (error) {

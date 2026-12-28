@@ -116,10 +116,21 @@ export function change(previous, next) {
       count++;
     }
   }
-  const cut = count>750;
-  const spot = count<8 || cut ? null :
+  // Flash photography can change most pixels without changing the view.
+  // Test spatial structure under an affine exposure change on large deltas.
+  if (count>750) {
+    let a=0,b=0,aa=0,bb=0,ab=0,n=0;
+    for (let i=1;i<160*90*4;i+=4*11) {
+      const u=previous[i],v=next[i];
+      a+=u; b+=v; aa+=u*u; bb+=v*v; ab+=u*v; n++;
+    }
+    const spread=Math.sqrt((n*aa-a*a)*(n*bb-b*b));
+    const flash=spread>100*n*n && n*ab-a*b>.78*spread;
+    return {spot:null,cut:!flash};
+  }
+  const spot = count<8 ? null :
     {x:x/(160*total), y:y/(90*total), energy:Math.min(1,total/11500)};
-  return {spot,cut};
+  return {spot,cut:false};
 }
 
 // A local change should attract attention where it occurred. A global

@@ -352,10 +352,22 @@ export class Goals {
     this.reason="other goal";
     this.reasons.set(task.id,{reason:"engaged"});
     const p=m.interests.get(task.id);
+    const waiting=!p && task.suspended && m.people.missing(task.id,t);
     const stop=this.constraint(m,f,t,resting) ||
       (f.pursuit!==task && "interrupted") || (t>task.until && "timeout") ||
-      (!p || t-p.t>=.58 || p.since!==task.since ? "lost" : null);
+      (!waiting && (!p || t-p.t>=.58 || p.since!==task.since) ? "lost" : null);
     if (stop) return this.finish(m,f,task,t,stop);
+    if (waiting) {
+      this.reason="reacquiring";
+      return true;
+    }
+    if (task.suspended) {
+      this.trace?.("resumed",task.id);
+      task.suspended=false;
+      task.goal=null;
+      task.arrived=null;
+      task.scanned=false;
+    }
     // Gaze is tentative until takeoff. Only the review already in progress
     // when we chose this gaze can delay it. Later requests cannot extend it.
     if (!task.planned && !task.moving) {

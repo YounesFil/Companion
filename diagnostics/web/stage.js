@@ -39,7 +39,8 @@ async function post(route, body = {}, keepalive = false) {
 const portrait = new Portrait((pose, stamp, person, head, heads, witness) => {
   if (!live) return;
   motion.observe(pose, stamp/1000, now(), head, person, heads, witness);
-  if (heads && motion.sampleTime===stamp/1000) attention.observePeople(heads,stamp/1000,pose);
+  if (heads && motion.sampleTime===stamp/1000) attention.observePeople(
+    heads,stamp/1000,pose,aspect,senses.cameraAt(stamp/1000));
   senses.observe(person, stamp/1000);
   const status = !pose ? "Searching for pose" :
     now()-stamp/1000 > .1 ? "Slow tracking" :
@@ -507,7 +508,7 @@ function showTracks(t) {
   ctx.font="bold 16px system-ui";
   ctx.lineWidth=2;
   const label=(x,y,text,id)=>{
-    const chosen=attention.goals.proposal?.id===id;
+    const chosen=id && attention.goals.proposal?.id===id;
     ctx.fillStyle=ctx.strokeStyle=chosen ? "#ffc667" : "#94efd9";
     const title=chosen ? text+" · "+attention.goals.proposal.action : text;
     const w=ctx.measureText(title).width+16;
@@ -518,7 +519,8 @@ function showTracks(t) {
     ctx.fillText(title,x+8,y-7);
   };
   if (t-motion.space.peopleStamp<.22) for (const p of motion.space.people) {
-    label(p.left*width,p.top*height,"Face "+p.owner,"person"+p.owner);
+    const id=attention.people.visible.get(p.owner);
+    label(p.left*width,p.top*height,id || "Face",id);
     ctx.strokeRect(p.left*width,p.top*height,(p.right-p.left)*width,(p.bottom-p.top)*height);
   }
   for (const p of attention.handTracks) if (t-p.t<.135) {

@@ -218,6 +218,10 @@ Times ending in `95` are milliseconds at the 95th percentile. `submit95` measure
 
 Append `?decisions=1` to the preview URL or `&decisions=1` to a replay URL with a clip. The strip below the video shows current interests, the active pursuit and the last five decisions. It clears on a scene reset. IDs refer to temporary tracks. They do not identify people across sessions.
 
+The pose worker estimates one body. When the face detector finds no large face, it also scans overlapping crops. Up to five head regions can inform avoidance and attention. The attention tracker matches position, velocity and scale after compensating for estimated camera translation. Ambiguous matches start new tracks. A person can disappear for less than 480 ms while an active investigation waits for a match. During that gap the missing target cannot guide travel or provide shoulder support. A resumed inspection requests a new viewpoint. A scene reset clears this history. Similar-looking trajectories can still swap, and sudden exposure changes can still trigger resets.
+
+In a profiled replay, personVisits counts distinct inspections that stay within the controller’s viewpoint tolerance for half a second of video after arrival. Each draw must have a matching person observation less than 200 ms old. Gaps longer than 200 ms restart the interval. The tolerance is 0.055 image heights in projection and 0.07 relative depth units. This metric cannot verify the real person’s identity, gaze or physical distance.
+
 The command-line profiler also returns up to 256 `decisions` entries per clip. Each entry contains elapsed milliseconds, stage, track ID and optional detail. A submitted target can receive a watch or inspect choice. A planned inspection has passed the controller's checks. A local inspection came from the controller. A redirect changes a tentative choice before launch. Launch starts travel, arrival means the controller met its viewpoint tolerance, and finish records the outcome. Missing, replaced and stale targets cannot authorize a new flight. Pending reviews cannot reroute a model-directed flight in progress.
 
 ## Spatial preview

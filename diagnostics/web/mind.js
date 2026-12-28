@@ -1,4 +1,4 @@
-import {PairTracker} from "./tracks.js";
+import {PairTracker, PersonTracks} from "./tracks.js";
 import {Goals} from "./goals.js";
 // The interpreter can bias one choice. Only current local observations can
 // supply a target. Flight owns contact, steering and immediate collision reflexes.
@@ -74,7 +74,8 @@ export class Attention {
     this.palms=new PairTracker();
     this.handTracks=[];
     this.handsAt=-Infinity;
-    this.peopleAt=-Infinity;
+    this.peopleAt=now;
+    this.people=new PersonTracks();
     this.motionSerial=0;
     this.interests=new Map();
     this.experience=new Map();
@@ -258,24 +259,30 @@ export class Attention {
     return next;
   }
 
-  observePeople(people,t,pose) {
+  observePeople(people,t,pose,aspect=1,camera) {
     if (t<=this.peopleAt) return;
     this.peopleAt=t;
-    // One observation per tracker identity. A missing face rectangle does
-    // not end a live body track or create an anonymous second target.
-    const seen=new Set();
-    for (const p of people) {
-      const center={x:(p.left+p.right)/2,y:(p.top+p.bottom)/2,since:p.since};
-      this.offer("person"+p.owner,center,"company",.74,t);
-      seen.add("person"+p.owner);
+    const points=people.map(p=>({
+      owner:p.owner,start:p.since,x:(p.left+p.right)/2,y:(p.top+p.bottom)/2,
+      size:(p.right-p.left)*aspect,
+    }));
+    if (pose?.owner!=null && !points.some(q=>q.owner===pose.owner)) {
+      points.push({x:pose.face.x,y:pose.face.y,owner:pose.owner,start:pose.since});
     }
-    if (pose?.owner!=null && !seen.has("person"+pose.owner)) {
-      const id="person"+pose.owner;
-      this.offer(id,{...pose.face,since:pose.since},"company",.74,t);
-      seen.add(id);
-    }
+    const current=this.people.update(points,t,aspect,camera);
     for (const id of this.interests.keys()) {
-      if (id.startsWith("person") && !seen.has(id)) this.interests.delete(id);
+      if (id.startsWith("person")) this.interests.delete(id);
+    }
+    for (const p of current) {
+      if (p.x<.03 || p.x>.97 || p.y<.06 || p.y>.95) continue;
+      if (p.previous) this.interests.set(p.id,p.previous);
+      this.offer(p.id,p,"company",.74,t);
+      p.interest=this.interests.get(p.id);
+    }
+    const task=this.inquiry;
+    if (task?.id.startsWith("person") && !task.suspended && !this.interests.has(task.id)) {
+      task.suspended=true;
+      task.target=task.hold=task.stableFrom=task.inspection=null;
     }
   }
 

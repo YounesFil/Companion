@@ -151,7 +151,7 @@ export class PairTracker {
 
 // Keep pose evidence authoritative for contact. A standalone face supplies
 // a current gaze target and exclusion region, never a shoulder or silhouette.
-export function supplementHeads(subjects, boxes, width, height) {
+export function supplementHeads(subjects, boxes, width, height, limit=2) {
   const result=subjects.slice();
   for (const box of boxes) {
     const x=(box.originX+box.width/2)/width, y=(box.originY+box.height/2)/height;
@@ -165,11 +165,71 @@ export function supplementHeads(subjects, boxes, width, height) {
     });
     const head={left:x-w/2,right:x+w/2,top:y-h/2,bottom:y+h/2};
     if (match<0) {
-      if (result.length<2) result.push({head});
+      if (result.length<limit) result.push({head});
     } else if (!result[match].head) {
       // A narrow profile may have a nose and mask but no reliable ear pair.
       result[match]={...result[match],head};
     }
   }
   return result;
+}
+
+// A physical pose can disappear or switch subjects while another detector
+// still sees the same head. Only attention can borrow this short history.
+export class PersonTracks {
+  constructor() {
+    this.next=1;
+    this.tracks=[];
+    this.visible=new Map();
+  }
+
+  missing(id,t) {
+    return this.tracks.some(p=>p.id===id && p.hidden && t-p.t<.48);
+  }
+
+  update(points,t,aspect,camera) {
+    const history=this.tracks.filter(p=>t>p.t && t-p.t<.48);
+    const candidates=[];
+    for (const p of history) {
+      const dt=t-p.t;
+      const registered=camera && camera.origin===p.camera?.origin;
+      const dx=registered ? camera.x-p.camera.x : 0;
+      const dy=registered ? camera.y-p.camera.y : 0;
+      for (const q of points) {
+        const same=p.owner===q.owner && p.start===q.start;
+        if (!same && !(q.size && p.size)) continue;
+        const size=Math.max(.045,q.size || p.size || .1);
+        const scale=q.size && p.size ? Math.abs(Math.log(q.size/p.size)) : 0;
+        const x=q.x-p.x-dx,y=q.y-p.y-dy;
+        const horizon=Math.min(.2,dt);
+        const error=Math.hypot(aspect*(x-horizon*p.vx),y-horizon*p.vy);
+        const cost=error/(size+.25*dt)+.28*scale+(same ? 0 : .18);
+        if (cost<1 && scale<1) candidates.push({p,q,cost,x,y,dx,dy,dt});
+      }
+    }
+    // Require agreement in both directions. A tie starts a new trajectory.
+    const matches=new Map();
+    for (const a of candidates) {
+      if (candidates.some(b=>a!==b && (a.p===b.p || a.q===b.q) && b.cost<a.cost+.09)) continue;
+      matches.set(a.q,a);
+    }
+    this.visible.clear();
+    const current=points.map(q=>{
+      const a=matches.get(q), p=a?.p;
+      const velocity=k=>p ? .6*p["v"+k]+.4*a[k]/Math.max(.03,a.dt) : 0;
+      const id=p?.id ?? "person"+Math.max(this.next,q.owner);
+      if (!p) this.next=Math.max(this.next,q.owner)+1;
+      const previous=p?.interest && {...p.interest,
+        x:p.interest.x+a.dx,y:p.interest.y+a.dy};
+      const track={...q,id,t,camera,size:q.size || p?.size,since:p?.since ?? t,
+        vx:velocity("x"),vy:velocity("y"),previous};
+      this.visible.set(q.owner,id);
+      return track;
+    });
+    const dormant=history.filter(p=>!current.some(q=>q.id===p.id) &&
+      !points.some(q=>!q.size && Math.hypot((q.x-p.x)*aspect,q.y-p.y)<(p.size || .1)));
+    for (const p of dormant) p.hidden=true;
+    this.tracks=[...current,...dormant].slice(0,8);
+    return current;
+  }
 }
