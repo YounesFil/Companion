@@ -154,17 +154,22 @@ export class PairTracker {
 export function supplementHeads(subjects, boxes, width, height) {
   const result=subjects.slice();
   for (const box of boxes) {
-    if (result.length>=2) break;
     const x=(box.originX+box.width/2)/width, y=(box.originY+box.height/2)/height;
     const w=box.width/width, h=box.height/height;
     if (!(w>0 && h>0 && x>0 && x<1 && y>0 && y<1)) continue;
-    const overlaps=result.some(({head,pose})=>{
+    const match=result.findIndex(({head,pose})=>{
       if (!head) return Math.abs(x-pose.face.x)<w && Math.abs(y-pose.face.y)<h;
       const dx=Math.abs(x-(head.left+head.right)/2);
       const dy=Math.abs(y-(head.top+head.bottom)/2);
       return dx<Math.max(w,head.right-head.left)/2 && dy<Math.max(h,head.bottom-head.top)/2;
     });
-    if (!overlaps) result.push({head:{left:x-w/2,right:x+w/2,top:y-h/2,bottom:y+h/2}});
+    const head={left:x-w/2,right:x+w/2,top:y-h/2,bottom:y+h/2};
+    if (match<0) {
+      if (result.length<2) result.push({head});
+    } else if (!result[match].head) {
+      // A narrow profile may have a nose and mask but no reliable ear pair.
+      result[match]={...result[match],head};
+    }
   }
   return result;
 }

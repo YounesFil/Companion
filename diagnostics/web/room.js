@@ -329,11 +329,19 @@ export function suggestion(subject, flight) {
 }
 
 
-export function visibleDepth(depth,thumbnail) {
+export function visibleDepth(depth,thumbnail,layer) {
   if (!depth?.reference || !thumbnail) return null;
   const {width,height}=depth;
   const data=new Uint8Array(width*height);
+  // The shader also tests per-fragment depth. Moving only the alpha matte
+  // leaves a second occluder at the old location on similar backgrounds.
+  const moved=layer?.samples && layer.stamp===depth.stamp && layer.samples.length===data.length;
   for(let y=0;y<height;y++) for(let x=0;x<width;x++) {
+    const i=y*width+x;
+    if (moved && (layer.mask[i] || depth.segment?.mask[i])) {
+      data[i]=layer.samples[i];
+      continue;
+    }
     if (unchanged(depth.reference,thumbnail,(x+.5)/width,(y+.5)/height))
       data[y*width+x]=depth.data[y*width+x];
   }

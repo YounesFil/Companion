@@ -62,6 +62,7 @@ export function transport(map,current,t) {
   if (cost>60) return null;
   const sx=Math.round(dx*w/160), sy=Math.round(dy*h/90);
   const mask=new Uint8Array(w*h);
+  const samples=new Uint8Array(w*h);
   let count=0;
   for (let y=s.top;y<s.bottom;y++) {
     for (let x=s.left;x<s.right;x++) {
@@ -70,12 +71,14 @@ export function transport(map,current,t) {
       if (u+dx<0 || u+dx>=160 || v+dy<0 || v+dy>=90) continue;
       const i=4*(v*160+u);
       if (difference(ref,current,i,i+4*(dx+160*dy))>125) continue;
-      mask[(y+sy)*w+x+sx]=1;
+      const destination=(y+sy)*w+x+sx;
+      mask[destination]=1;
+      samples[destination]=map.data[y*w+x];
       count++;
     }
   }
   if (count<24) return null;
-  return {kind:s.kind,depth:s.depth,spread:s.spread,mask,stamp,t,cost,
+  return {kind:s.kind,depth:s.depth,spread:s.spread,mask,samples,stamp,t,cost,
     left:(s.left+sx)/w,right:(s.right+sx)/w,top:(s.top+sy)/h,bottom:(s.bottom+sy)/h,
     dx:dx/160,dy:dy/90};
 }

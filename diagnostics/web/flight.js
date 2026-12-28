@@ -185,7 +185,7 @@ export class Flight {
     this.pose = pose;
     if (pose && !head) {
       const {face,span}=pose;
-      head={left:face.x-.23*span,right:face.x+.23*span,
+      head={owner:pose.owner,since:pose.since,left:face.x-.23*span,right:face.x+.23*span,
         top:face.y-.4*span*this.aspect,bottom:face.y+.24*span*this.aspect};
     }
     this.space.protect(head,stamp,heads);

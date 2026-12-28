@@ -39,7 +39,7 @@ async function post(route, body = {}, keepalive = false) {
 const portrait = new Portrait((pose, stamp, person, head, heads, witness) => {
   if (!live) return;
   motion.observe(pose, stamp/1000, now(), head, person, heads, witness);
-  if (heads && motion.sampleTime===stamp/1000) attention.observePeople(heads,stamp/1000);
+  if (heads && motion.sampleTime===stamp/1000) attention.observePeople(heads,stamp/1000,pose);
   senses.observe(person, stamp/1000);
   const status = !pose ? "Searching for pose" :
     now()-stamp/1000 > .1 ? "Slow tracking" :
@@ -295,6 +295,7 @@ function stop() {
   active?.stop();
   active = null;
   live = false;
+  if (decisionTrace) showDecisions(now());
   portrait.reset();
   senses.reset();
   conserve=false;
@@ -451,6 +452,40 @@ window.addEventListener("pagehide", leave);
 
 // Optional session counters stay in the page. No frame or track history.
 const measureLive=new URLSearchParams(location.search).has("measure");
+const decisionTrace=new URLSearchParams(location.search).has("decisions") ?
+  document.createElement("output") : null;
+if (decisionTrace) {
+  decisionTrace.className="decision-trace";
+  decisionTrace.setAttribute("aria-live","off");
+  $("hint").parentElement.after(decisionTrace);
+}
+
+// Diagnostic text stays outside the composited video and the reviewer input.
+let tracedGoals;
+function showDecisions(t) {
+  const goals=live && attention.goals;
+  if (goals!==tracedGoals) {
+    if (tracedGoals) tracedGoals.trace=null;
+    tracedGoals=goals;
+    decisionTrace.replaceChildren();
+    decisionTrace.hidden=!goals;
+    if (!goals) return;
+    const history=[];
+    goals.trace=(stage,id,reason)=>{
+      const entry=[stage,id,reason].filter(Boolean).join(" ");
+      history.push(entry);
+      if (history.length>5) history.shift();
+      decisionTrace.lastChild.textContent=history.join("  →  ");
+    };
+    decisionTrace.append(document.createElement("strong"),document.createElement("span"));
+  }
+  if (!goals) return;
+  const current=[...attention.interests.values()].filter(p=>t-p.t<=.35);
+  const task=motion.pursuit;
+  const status=task ? [task.planned ? "Model" : "Local",task.id,
+    task.arrived ? "at viewpoint" : task.moving ? "in flight" : "watching"].join(" · ") : goals.reason;
+  decisionTrace.firstChild.textContent=current.length+" current targets · "+status;
+}
 // Draw current observations separately so the model never sees diagnostic labels.
 const overlay=new URLSearchParams(location.search).has("tracks") ? document.createElement("canvas") : null;
 if (overlay) {
@@ -528,6 +563,7 @@ function animate(ms) {
   if (t >= nextChoice) {
     if (closeUp) attention.nextTrip = t+10;
     attention.decide(motion,t);
+    if (decisionTrace) showDecisions(t);
     nextChoice = t+(live ? .075 : .11);
   }
   const state = motion.step(t,dt,aspect);

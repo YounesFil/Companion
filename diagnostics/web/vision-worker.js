@@ -93,14 +93,17 @@ self.onmessage = async ({data: {bitmap, stamp, sequence}}) => {
           data:segmentation.getAsFloat32Array()};
         const pose=observePose(points,mask,true);
         const head = headRegion(points,aspect);
-        return {pose,head,person:compactMask(mask)};
+        // Keep association independent of whether a secondary face box is
+        // present. Projected shoulder width collapses during a profile turn.
+        const width=pose && Math.hypot(points[11].x-points[12].x,points[11].z-points[12].z);
+        return {pose,head,bodyWidth:width,person:compactMask(mask)};
       }).filter(p=>p.head || p.pose);
     });
     const subjects=supplementHeads(observed,await boxes,bitmap.width,bitmap.height);
-    const positions=subjects.map(({pose,head})=>({
-      x:head ? (head.left+head.right)/2 : pose.face.x,
-      y:head ? (head.top+head.bottom)/2 : pose.face.y,
-      size:(head ? head.right-head.left : pose.span*.5)*aspect,
+    const positions=subjects.map(({pose,head,bodyWidth})=>({
+      x:pose ? pose.face.x : (head.left+head.right)/2,
+      y:pose ? pose.face.y : (head.top+head.bottom)/2,
+      size:(pose ? (bodyWidth || pose.span)*.5 : head.right-head.left)*aspect,
     }));
     const tracks=bodies.update(positions,stamp/1000,aspect);
     const people=tracks.map((p,i)=>({...p,...subjects[i]}));
@@ -109,7 +112,10 @@ self.onmessage = async ({data: {bitmap, stamp, sequence}}) => {
     const pose=selected?.pose;
     const head=selected?.head;
     const person=selected?.person;
-    if (pose) pose.owner=primary;
+    if (pose) {
+      pose.owner=primary;
+      pose.since=selected.since;
+    }
     const heads=people.filter(p=>p.head).map(p=>({...p.head,owner:p.id,since:p.since}));
     if (head) head.owner=primary;
     postMessage({kind: "observation", stamp, sequence, pose, person, head, heads});

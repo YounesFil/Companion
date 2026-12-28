@@ -74,6 +74,7 @@ export class Attention {
     this.palms=new PairTracker();
     this.handTracks=[];
     this.handsAt=-Infinity;
+    this.peopleAt=-Infinity;
     this.motionSerial=0;
     this.interests=new Map();
     this.experience=new Map();
@@ -257,14 +258,24 @@ export class Attention {
     return next;
   }
 
-  observePeople(people,t) {
+  observePeople(people,t,pose) {
+    if (t<=this.peopleAt) return;
+    this.peopleAt=t;
+    // One observation per tracker identity. A missing face rectangle does
+    // not end a live body track or create an anonymous second target.
+    const seen=new Set();
     for (const p of people) {
       const center={x:(p.left+p.right)/2,y:(p.top+p.bottom)/2,since:p.since};
       this.offer("person"+p.owner,center,"company",.74,t);
+      seen.add("person"+p.owner);
+    }
+    if (pose?.owner!=null && !seen.has("person"+pose.owner)) {
+      const id="person"+pose.owner;
+      this.offer(id,{...pose.face,since:pose.since},"company",.74,t);
+      seen.add(id);
     }
     for (const id of this.interests.keys()) {
-      if (id.startsWith("person") && !people.some(p=>"person"+p.owner===id))
-        this.interests.delete(id);
+      if (id.startsWith("person") && !seen.has(id)) this.interests.delete(id);
     }
   }
 
@@ -276,7 +287,7 @@ export class Attention {
     this.offer("hand",this.handTrack,"hand",.82,t);
   }
 
-  observeMotion(space,spot,t,aspect) {
+  observeMotion(space,spot,t,aspect,body) {
     this.expire(t);
     const near=q=>Math.hypot((q.x-spot.x)*aspect,q.y-spot.y);
     // Corroborate existing evidence without refreshing its position or age.
@@ -285,7 +296,7 @@ export class Attention {
       q.right-q.left<.65 && spot.x>=q.left-.035 && spot.x<=q.right+.035 &&
       spot.y>=q.top-.06 && spot.y<=q.bottom+.06);
     const owner=hand && t-hand.t<.16 && near(hand)<.2 ? (hand.id ? "hand"+hand.id : "hand") :
-      entity ? "entity"+entity.id : null;
+      entity ? "entity"+entity.id : body;
     if (owner && this.interests.has(owner)) {
       const p=this.interests.get(owner);
       p.motion=Math.max(p.motion,spot.energy);
@@ -371,7 +382,7 @@ export class Attention {
     } else this.absentSince ??= now;
 
     if (this.inquiry && (close || now<flight.alertUntil || flight.command || flight.space.cover)) {
-      this.inquiry=flight.pursuit=null;
+      this.goals.finish(this,flight,this.inquiry,now,close || now<flight.alertUntil ? "caution" : "occupied");
       this.nextInquiry=now+(close ? .85 : 3);
     }
     if (close || (lost && !flight.pursuit) || now < flight.alertUntil) {

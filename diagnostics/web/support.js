@@ -122,9 +122,16 @@ export function observePose(landmarks, mask, sampleBand=false) {
   if (shoulders.some(p => quality(p) < 0.35)) return null;
   const [a, b] = shoulders.sort((p, q) => p.x - q.x);
   const span = b.x - a.x;
-  if (span < 0.08 || span > 1.2 || nose.y >= (a.y + b.y) / 2) return null;
+  if (span > 1.2 || nose.y >= (a.y + b.y) / 2) return null;
   const hands = WRISTS.map(i => landmarks[i])
     .filter(p => quality(p) >= 0.65 && inFrame(p)).map(position);
+  // A side view foreshortens the shoulder line. Landmark z is approximately
+  // in image-width units. Use it for body scale only, never for a foothold.
+  if (span < 0.08) {
+    const width = Math.hypot(span, a.z - b.z);
+    if (!(width >= .08 && width <= 1.2) || !inFrame(a) || !inFrame(b)) return null;
+    return {face: position(nose), span: width, hands, left: null, right: null, profile: true};
+  }
   const band=(joint,direction)=>[.04,0,-.04,-.08,.12]
     .map(offset=>shoulderPatch(landmarks,joint,direction,span,mask,offset)).filter(Boolean);
   return {

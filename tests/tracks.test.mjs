@@ -3,10 +3,22 @@ import assert from "node:assert/strict";
 import {Space} from "../diagnostics/web/space.js";
 import {Flight} from "../diagnostics/web/flight.js";
 import {Attention} from "../diagnostics/web/mind.js";
-import {rangeFor,depthOffset} from "../diagnostics/web/tracks.js";
+import {rangeFor,depthOffset,supplementHeads} from "../diagnostics/web/tracks.js";
 import {matte} from "../diagnostics/web/room.js";
 
 const aspect=16/9;
+test("an independent face box completes the same profile even after another face",()=>{
+  const subject={pose:{face:{x:.6,y:.3}},head:null};
+  const detected=supplementHeads([subject],[
+    {originX:10,originY:20,width:20,height:20},
+    {originX:50,originY:20,width:20,height:20},
+  ],100,100);
+  assert.equal(detected.length,2);
+  assert.equal(detected[0].pose,subject.pose);
+  assert.equal(detected[0].head.left,.5);
+  assert.equal(subject.head,null);
+});
+
 const box=(x,z=1)=>({left:x-.04,right:x+.04,top:.41,bottom:.51,z});
 
 test("a moving track accepts a delayed label but cannot serve as stationary cover",()=>{

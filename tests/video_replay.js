@@ -31,6 +31,7 @@ function observeFrame(pose,stamp) {
   stats.samples++;
   if (pose) {
     stats.poses++;
+    if (pose.profile) stats.profiles=(stats.profiles||0)+1;
     if (stats.poses===40) {
       for (const [i,j] of pose.joints.entries()) {
         stats["x"+i]=j.x; stats["y"+i]=j.y; stats["q"+i]=j.visibility;
@@ -125,7 +126,7 @@ function measure(s,t) {
   const p95=a=>a.sort((a,b)=>a-b)[Math.floor(a.length*.95)] || 0;
   Object.assign(stats,{elapsed:t-began,pose95:p95(ages),frame95:p95(durations),fps:stats.draws/(t-began)});
   for (const k in stats) stats[k]=Math.round(stats[k]*100)/100;
-  if (profiler) post("metrics",profiler.report());
+  if (profiler) profiler.send();
   else if (bench) post("metrics",{...stats,strip:Number(Boolean(timeline))});
   else $("hint").textContent="First 19.8 s · "+stats.planted+" s perched · "+(stats.longest || 0)+" s longest · "+(stats.approach||0)+" investigations";
 }

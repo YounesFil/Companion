@@ -269,7 +269,14 @@ export class Senses {
       this.flight.motionSpot=spot;
       this.motionFrame=image.data;
       this.motionTime=t;
-      if (spot) this.attention.observeMotion(space,spot,t,this.aspect);
+      if (spot) {
+        const mask=this.person;
+        const sameFrame=mask && this.personStamp===this.flight.sampleTime && t-this.personStamp<.135;
+        const onBody=sameFrame && mask.data[Math.floor(spot.y*mask.height)*mask.width+
+          Math.floor(spot.x*mask.width)]>=128;
+        const owner=onBody && this.flight.pose?.owner;
+        this.attention.observeMotion(space,spot,t,this.aspect,owner ? "person"+owner : null);
+      }
     }
     if (t-this.last.light >= (this.busyPose ? .18 : .128)) {
       this.last.light=t;
@@ -443,7 +450,7 @@ export class Senses {
       this.correctedUntil=0;
       this.report("check","");
     }
-    if (!this.source || this.fallback || t-this.frameTime>.12) return;
+    if (!this.source || (this.fallback && t<this.retryAt) || t-this.frameTime>.12) return;
     const ctx=this.audit;
     const width=Math.min(352,Math.round(352*this.aspect));
     const height=Math.min(352,Math.round(352/this.aspect));
@@ -479,7 +486,7 @@ export class Senses {
     const pending=this.pending;
     pending.add("review");
     const goals=this.attention.goals;
-    if (capture.options?.length) goals.question={stamp:capture.stamp,options:capture.options};
+    const question=capture.options?.length && goals.request(this.attention,capture.stamp,capture.options);
     const mode=capture.kind==="desk" ? "surface" : capture.kind || "flying";
     try {
       const {energy,curiosity,trust}=this.flight.drives || {};
@@ -497,13 +504,16 @@ export class Senses {
       if (!response.ok) throw Error("Reviewer unavailable");
       const {review,engine}=await response.json();
       if (signal.aborted) return;
+      this.fallback=false;
       this.report("model","Qwen3-VL "+engine);
       if (!review) {
+        goals?.trace?.("warming");
         this.report("interpret","Starting GPU");
         return;
       }
       const t=clock();
       if (t-capture.stamp>2.2 || change(capture.reference,this.current).cut) {
+        goals?.trace?.("late");
         this.report("interpret","Discarded stale view");
         return;
       }
@@ -543,10 +553,12 @@ export class Senses {
     } catch {
       if (signal.aborted) return;
       this.fallback=true;
+      this.retryAt=clock()+15;
+      goals?.trace?.("unavailable");
       this.report("model","SmolVLM · CPU");
       this.report("interpret","GPU unavailable");
     } finally {
-      if (goals) goals.question=null;
+      if (question && goals.question===question) goals.question=null;
       pending.delete("review");
     }
   }
@@ -598,7 +610,7 @@ export class Senses {
     const mask=matte({people,depth:this.flight.depthView,layer:this.layer,thumbnail:this.current,person:this.person,face,head,
       time:t,handStamp:this.handStamp,previousHands:this.previousHands,previousHandStamp:this.previousHandStamp,
       hands:this.hands,aspect:this.aspect,span:this.flight.span,state});
-    this.habitat.occlusion(mask,visibleDepth(this.flight.depthView,this.current));
+    this.habitat.occlusion(mask,visibleDepth(this.flight.depthView,this.current,this.layer));
     this.masked=Boolean(mask);
     const cover=space.cover;
     if (cover) {

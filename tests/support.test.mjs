@@ -41,6 +41,22 @@ test("a missing face, unreliable shoulders or collapsed span provides no observa
   }
 });
 
+test("a profile preserves body and wrist tracking without inventing a landing site", () => {
+  const pose = portrait();
+  pose[11] = {...point(.51,.65),z:.2};
+  pose[12] = {...point(.49,.65),z:-.2};
+  pose[15] = point(.3,.4);
+  const body = observePose(pose,silhouette(),true);
+  assert.equal(body.profile,true);
+  assert.ok(Math.abs(body.span-.4)<.001);
+  assert.deepEqual(body.hands,[{x:.3,y:.4}]);
+  assert.equal(body.left,null);
+  assert.equal(body.right,null);
+  assert.equal(body.bands,undefined);
+  pose[11].z=pose[12].z;
+  assert.equal(observePose(pose,silhouette()),null);
+});
+
 test("only confident on-screen wrists reach the attention system", () => {
   const pose = portrait();
   pose[15] = point(0.81, 0.3);

@@ -68,6 +68,12 @@ class Replay(Handler):
     def action(self, body):
         if self.path == "/metrics":
             body.pop("owner", None)
+            if getattr(self.server, "profile", False) and "decisions" in body:
+                rows = body["decisions"]
+                if not isinstance(rows, list) or len(rows) > 8 or len(self.server.decisions)+len(rows) > 256:
+                    return self.result(400)
+                self.server.decisions.extend(rows)
+                return self.result(200)
             if all(isinstance(v,(float,int)) for v in body.values()):
                 self.server.metrics = body
                 if not self.server.interactive:
@@ -118,6 +124,7 @@ def server(port, old, gpu, shared=None, world=False, hybrid=False):
 
 def run(host, clip, timeout=42):
     host.finished.clear()
+    host.decisions = []
     with tempfile.TemporaryDirectory(dir=CACHE, ignore_cleanup_errors=True) as folder:
         browser = subprocess.Popen([str(CHROME), "--headless=new", "--no-first-run",
             "--no-default-browser-check", "--disable-background-networking",
@@ -128,6 +135,8 @@ def run(host, clip, timeout=42):
         try:
             if not host.finished.wait(timeout):
                 raise TimeoutError(f"No metrics for {clip}, exit {browser.poll()}")
+            if host.decisions:
+                host.metrics["decisions"] = host.decisions
             print(clip, json.dumps(host.metrics), flush=True)
         finally:
             if browser.poll() is None:

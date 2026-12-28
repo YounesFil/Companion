@@ -38,6 +38,7 @@ export class Goals {
     this.pauseUntil=start;
     this.reason="startup";
     this.switchAfter=start;
+    this.reviewed=new Map();
   }
 
   begin() {
@@ -103,9 +104,17 @@ export class Goals {
 
   // A request-local index prevents the model from inventing a track or
   // issuing a command. Keep the identity and generation in this scene only.
-  options(m,t) {
+  options(m,t,exclude) {
     const percent=x=>Math.round(Math.min(1,Math.max(0,x))*100);
-    const tracks=[...m.interests.values()].filter(p=>t-p.t<=.35 && p.hits>=3 && p.kind!=="detail");
+    const tracks=[...m.interests.values()].filter(p=>p.id!==exclude &&
+      t-p.t<=.35 && p.hits>=3 && p.kind!=="detail");
+    // Review least recently submitted tracks first. The six-slot protocol
+    // must not permanently exclude later arrivals in a crowded scene.
+    const last=p=>{
+      const review=this.reviewed.get(p.id);
+      return review && review.since===p.since ? review.stamp : -Infinity;
+    };
+    if (tracks.length>6) tracks.sort((a,b)=>last(a)-last(b));
     return tracks.slice(0,6).map(p=>{
       const last=m.experience.get(p.id);
       const outcome=last?.since===p.since ? last.reason : "new";
@@ -123,18 +132,28 @@ export class Goals {
     if (this.proposal) {
       const p=m.interests.get(this.proposal.id);
       if (p?.since===this.proposal.since && t-p.t<=.35 && t-this.proposal.accepted<=6) return [];
+      this.trace?.("invalidated",this.proposal.id);
       this.proposal=null;
     }
-    return this.options(m,t).filter(o=>o.id!==m.inquiry?.id);
+    return this.options(m,t,m.inquiry?.id);
+  }
+
+  request(m,stamp,options) {
+    for (const id of this.reviewed.keys()) if (!m.interests.has(id)) this.reviewed.delete(id);
+    for (const {id,since} of options) {
+      this.reviewed.set(id,{since,stamp});
+      this.trace?.("submitted",id);
+    }
+    return this.question={stamp,options};
   }
 
   // A pending visual question reserves only the next inspection decision.
   // It must never freeze an ongoing trip, evade a command or stall tracking.
-  awaiting(m,t) {
+  awaiting(m,t,id) {
     const q=this.question;
     return q && t-q.stamp<2.2 && q.options.some(o=>{
       const p=m.interests.get(o.id);
-      return p && p.since===o.since && t-p.t<=.35;
+      return (id==null || id===o.id) && p && p.since===o.since && t-p.t<=.35;
     });
   }
 
@@ -142,8 +161,12 @@ export class Goals {
     this.proposal=null;
     const match=/^(watch|inspect) ([1-6])$/.exec(objective);
     const option=match && options[Number(match[2])-1];
-    if (!option || now<stamp || now-stamp>2.2) return false;
+    if (!option || now<stamp || now-stamp>2.2) {
+      this.trace?.("abstain");
+      return false;
+    }
     this.proposal={...option,action:match[1],stamp,accepted:now};
+    this.trace?.(match[1],option.id);
     return true;
   }
 
@@ -151,19 +174,25 @@ export class Goals {
     const plan=this.proposal;
     if (!plan) return null;
     const p=m.interests.get(plan.id);
-    if (!p || p.since!==plan.since || p.kind!==plan.row[0] || t-plan.accepted>6 ||
-        t-p.t>.35 || p.t<plan.stamp || m.experience.get(plan.id)?.t>=plan.stamp) {
+    const invalid=!p ? "missing" : p.since!==plan.since ? "replaced" :
+      p.kind!==plan.row[0] ? "relabeled" : t-plan.accepted>6 ? "expired" :
+      t-p.t>.35 || p.t<plan.stamp ? "stale" :
+      m.experience.get(plan.id)?.t>=plan.stamp ? "handled" : null;
+    if (invalid) {
+      this.trace?.(invalid,plan.id);
       this.proposal=null;
       return null;
     }
     const goal=plan.action==="inspect" && f.viewpoint(p,t);
     if (plan.action==="inspect" && !goal) {
+      this.trace?.("blocked",p.id);
       this.proposal=null;
       this.remember(m,p.id,t,"blocked",false);
       return null;
     }
     const cost=goal ? distance(f,goal) : 0;
     if (plan.action==="watch" || cost<.13 || cost>1.1) {
+      if (plan.began==null) this.trace?.("observe",p.id,plan.action==="watch" ? "choice" : "distance");
       plan.began ??= t;
       if (t-plan.began>1.6) {
         this.remember(m,p.id,t,"observed",true);
@@ -193,13 +222,14 @@ export class Goals {
     }
     const proposed=this.resolve(m,f,t);
     if (proposed) return proposed;
-    if (this.awaiting(m,t)) {
-      this.reason="awaiting review";
-      return {watching:true};
-    }
+    const waitingForReview=this.awaiting(m,t);
     let best=null;
     const threshold=.83+.25*Number(f.landed);
     for (const p of m.interests.values()) {
+      if (waitingForReview && this.awaiting(m,t,p.id)) {
+        this.reasons.set(p.id,{reason:"awaiting review"});
+        continue;
+      }
       const choice=this.evaluate(m,f,p,t);
       this.reasons.set(p.id,choice);
       if (!choice.goal) continue;
@@ -213,6 +243,10 @@ export class Goals {
       }
     }
     if (!best) {
+      if (waitingForReview) {
+        this.reason="awaiting review";
+        return {watching:true};
+      }
       this.reason="no candidate";
       if (this.pending && t-this.pending.last>.55) this.pending=null;
       return null;
@@ -237,6 +271,7 @@ export class Goals {
     }
     if (waiting || choice.cost<.13 || choice.cost>1.1) {
       choice.reason=waiting ? "watching" : "distance";
+      this.reason=choice.reason;
       m.look(f,p,t);
       m.express("Interested","Watching "+p.kind,"Something caught my eye.");
       return {watching:true};
@@ -254,6 +289,7 @@ export class Goals {
   }
 
   finish(m,f,task,t,reason) {
+    this.trace?.("finish",task.id,reason);
     this.reason="reconsidering";
     this.reasons.set(task.id,{reason});
     this.remember(m,task.id,t,reason,Boolean(task.arrived));
@@ -296,8 +332,11 @@ export class Goals {
   }
 
   startInquiry(m,f,t,{p,goal,planned=false}) {
+    this.reason="engaged";
+    this.trace?.(planned ? "planned" : "local",p.id);
     m.advice=null;
     f.pursuit=m.inquiry={planned,id:p.id,since:p.since,start:t,target:p,goal,until:t+6,
+      review:planned ? null : this.question,
       range:1+.14*m.random(),dwell:.7+m.curiosity*1.4};
     m.express("Interested","Watching "+p.kind,"Something caught my eye.");
     return true;
@@ -317,6 +356,23 @@ export class Goals {
       (f.pursuit!==task && "interrupted") || (t>task.until && "timeout") ||
       (!p || t-p.t>=.58 || p.since!==task.since ? "lost" : null);
     if (stop) return this.finish(m,f,task,t,stop);
+    // Gaze is tentative until takeoff. Only the review already in progress
+    // when we chose this gaze can delay it. Later requests cannot extend it.
+    if (!task.planned && !task.moving) {
+      if (task.review && task.review===this.question && this.awaiting(m,t)) {
+        this.reason="awaiting review";
+        return true;
+      }
+      task.review=null;
+      if (this.proposal?.action==="inspect") {
+        const choice=this.resolve(m,f,t);
+        if (choice?.planned) {
+          this.trace?.("redirect",task.id,choice.p.id);
+          return this.startInquiry(m,f,t,choice);
+        }
+        if (choice?.watching) return true;
+      }
+    }
     const better=!task.planned && this.challenger(m,f,t,task,p);
     if (better) {
       this.remember(m,task.id,t,"yielded",Boolean(task.arrived));
@@ -340,6 +396,7 @@ export class Goals {
     }
     if (!task.moving && t-task.start>(p.motion>.35 ? .22 : .36) && t-p.t<.35) {
       task.moving=true;
+      this.trace?.("launch",task.id);
       m.express("Curious","Investigating "+p.kind,"A closer look.");
     }
     const atView=task.moving && t-p.t<.4 && Math.abs(f.z.p-(goal.z ?? task.range))<.07 &&
@@ -347,6 +404,7 @@ export class Goals {
     task.stableFrom=atView ? task.stableFrom ?? t : null;
     if (!task.arrived && atView && t-task.stableFrom>=.1) {
       task.arrived=t;
+      this.trace?.("arrival",task.id);
       m.express("Interested","Studying "+p.kind,"What will it do?");
     }
     if (task.arrived && t-task.arrived>task.dwell) return this.finish(m,f,task,t,"satisfied");

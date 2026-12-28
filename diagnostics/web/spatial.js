@@ -130,7 +130,13 @@ export function registerDepth(map,current,shift=cameraShift(map?.reference,curre
   };
   const data=move(map.data,width,height,1,dx,dy);
   const reference=move(map.reference,160,90,4,shift.dx,shift.dy);
-  return {...map,data,reference,shift};
+  // The segment identifies the original depth samples that motion transport
+  // replaces. Keep that footprint in the same camera frame as the samples.
+  const s=map.segment;
+  const segment=s && {...s,mask:move(s.mask,width,height,1,dx,dy),
+    left:Math.max(0,s.left+dx),right:Math.min(width,s.right+dx),
+    top:Math.max(0,s.top+dy),bottom:Math.min(height,s.bottom+dy)};
+  return {...map,data,reference,shift,segment};
 }
 
 // Relative inverse depth. A single camera provides no absolute length scale.

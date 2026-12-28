@@ -4,7 +4,8 @@ import {decodeLayer,depthOrder,transport} from "../diagnostics/web/layers.js";
 import {Space} from "../diagnostics/web/space.js";
 import {Flight} from "../diagnostics/web/flight.js";
 import {Attention} from "../diagnostics/web/mind.js";
-import {matte} from "../diagnostics/web/room.js";
+import {matte,visibleDepth} from "../diagnostics/web/room.js";
+import {registerDepth} from "../diagnostics/web/spatial.js";
 import {occludingHand} from "../diagnostics/web/senses.js";
 
 function fixture(dx=0,d=220) {
@@ -37,6 +38,24 @@ test("camera-relative transport follows a reversal without accumulating drift",(
   }
   assert.equal(transport(map,map.reference,.25),null);
   assert.equal(transport(map,new Uint8Array(57600),.13),null);
+});
+
+test("camera and object motion share one depth footprint without stale duplicates",()=>{
+  const map=fixture();
+  const now=fixture(16).reference;
+  const layer=transport(map,now,.13);
+  const view=registerDepth(map,now,{x:4/160,y:0,dx:4,dy:0});
+  assert.equal(view.segment.left,54);
+  assert.equal(map.segment.left,50);
+  const index=x=>40*160+x;
+  // Similar background color can fool an RGB-only validity check.
+  const old=4*index(56);
+  now.set(view.reference.subarray(old,old+4),old);
+  assert.equal(visibleDepth(view,now).data[index(56)],220);
+  const gpu=visibleDepth(view,now,layer);
+  assert.equal(gpu.data[index(56)],0);
+  assert.equal(gpu.data[index(84)],220);
+  assert.equal(visibleDepth(view,now,{...layer,stamp:-1}).data[index(56)],220);
 });
 
 test("a transported target hides only the correct side and releases old pixels",()=>{
