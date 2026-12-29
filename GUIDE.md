@@ -224,6 +224,14 @@ The controller aims near the upper part of each body box. It does not know the e
 
 Without recent body detections the browser falls back to head and pose observations. Up to five head regions can inform avoidance. Extra face scans run when there is no recent confirmed body and no large face. The fallback can bridge gaps shorter than 480 ms. Scene resets clear both histories. People crossing or wearing similar colours can still exchange track numbers. Fast motion and flashes can cause false resets.
 
+### Timing and movement
+
+The camera callback and controller use the browser's monotonic clock. Depth replies use the input frame timestamp. The browser matches body masks and hand observations to that timestamp within 90 ms. Empty observations count as evidence of loss. A new view clears these samples. The segmentation prompt gives priority to hands and selected cover. Other prompts depend on potential overlap with the glider's projected path. A fast occluder can still enter between samples.
+
+For body tracks, the controller accounts for observed camera translation separately from the person's estimated velocity. Gaze and arrival checks use the estimated current position. Steering can lead the target by 180 ms to compensate for flight response. The combined prediction horizon is capped at 300 ms. Motion estimates cannot refresh a detection, justify contact or extend an investigation.
+
+In `--profile` results, `inputAge95` measures time since the latest frame callback at draw submission. `firstUse95` measures the age of each newly observed depth map on its first profiled draw. `age95` includes subsequent draws using the same map. All three use milliseconds. The browser cannot measure the full interval from sensor exposure through physical display with these counters. The Windows input path starts its clock after decoding the local frame.
+
 In a profiled replay, `personVisits` counts distinct inspections that stay within the controller’s viewpoint tolerance for half a second of video after arrival. Each draw must have a matching person observation less than 200 ms old. Gaps longer than 200 ms restart the interval. The tolerance is 0.055 image heights in projection and 0.07 relative depth units. This metric cannot verify the real person’s identity, gaze or physical distance.
 
 The command-line profiler also returns up to 256 `decisions` entries per clip. Each entry contains elapsed milliseconds, stage, track ID and optional detail. A submitted target can receive a watch or inspect choice. A planned inspection has passed the controller's checks. A local inspection came from the controller. A redirect changes a tentative choice before launch. Launch starts travel, arrival means the controller met its viewpoint tolerance, and finish records the outcome. Missing, replaced and stale targets cannot authorize a new flight. Pending reviews cannot reroute a model-directed flight in progress.

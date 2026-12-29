@@ -1,4 +1,5 @@
 import {advanceFlight,bodyHeight,CameraPath,fixation,plane,receiverBelow,registerDepth,supportRange} from "./spatial.js";
+import {bodyEstimate} from "./trajectory.js";
 import {predict} from "./tracks.js";
 import {Supports} from "./affordance.js";
 import {Space, steer, clearPath} from "./space.js";
@@ -409,18 +410,31 @@ export class Flight {
     return this.supports.select(candidates,this,t);
   }
 
+  estimate(point,t,lead=0) {
+    return bodyEstimate(point,t,this.camera.poses.get(this.camera.last),lead);
+  }
+
   // Search the clear ring around a target for a viewpoint reachable without
   // entering it. Replanning favors the current side to avoid oscillation.
   viewpoint(target,t,prior) {
     const size=this.scale, aspect=this.aspect;
     const start={x:this.x.p,y:this.y.p};
     const distance=(p,q)=>Math.hypot((p.x-q.x)*aspect,p.y-q.y);
-    const aim=predict(target,t-(target.t ?? t)+.18);
+    const aim=target.body ? this.estimate(target,t) : predict(target,t-(target.t ?? t)+.18);
     const z=Number.isFinite(target.z) ? clamp(target.z,.78,1.32) : prior?.z;
     const nearest=Math.min(1,z ?? 1,this.z.p);
     const boxes=this.space.barriers(t,size*1.1/nearest,aspect);
     boxes.push(...this.wristBarriers(t));
     const bounds=flightBounds(size,aspect,z ?? 1);
+    // A clear endpoint must still leave room for the approaching subject.
+    // This is a planning exclusion only. The body box cannot supply a mask.
+    if (target.body) {
+      const next=this.estimate(target,t,.18);
+      const rx=Math.min(target.body.w/2,.14/aspect)+.47*size/aspect;
+      const ry=Math.min(.12,target.body.h*.15);
+      boxes.push({left:Math.min(aim.x,next.x)-rx,right:Math.max(aim.x,next.x)+rx,
+        top:Math.min(aim.y,next.y)-ry,bottom:Math.max(aim.y,next.y)+ry+size});
+    }
     const r=Math.max(.23,size*1.12)/nearest;
     let best=null, cost=Infinity, fallback=null, fallbackCost=Infinity;
     // A close face or a large foreground object can cover the entire
@@ -628,8 +642,8 @@ export class Flight {
       p.seen-p.since>=.16 && p.left>.005 && p.right<.995);
     const subject=cursor?.manual || cursor?.planned ? cursor : this.pursuit?.target || hand ||
       (cursor && observed && !body ? observed : cursor) || interest || body?.face || observed;
-    const look=subject || idle;
-    const aim=subject && view && fixation(subject,plane,view,aspect);
+    const look=this.estimate(subject,t) || idle;
+    const aim=subject && view && fixation(look,plane,view,aspect);
 
     const searching=this.live && !this.pursuit && !ready && !this.command && !cover && !near &&
       t>this.blockUntil && !this.perch && this.mode==="auto" && this.preference==="auto";
@@ -656,8 +670,14 @@ export class Flight {
         z=1.2;
         patch=null;
       } else if (visit) {
-        x=visit.goal.x;
-        y=visit.goal.y;
+        // Reproject a planned offset between decision ticks, then let the
+        // normal bounds and obstacle solver validate the resulting step.
+        const anchor=visit.anchor;
+        // Compensate for the damped controller lag only when steering.
+        // Arrival and gaze refer to the present, never this intercept.
+        const aim=anchor && this.estimate(visit.target,t,.18);
+        x=visit.goal.x+(aim ? aim.x-anchor.x : 0);
+        y=visit.goal.y+(aim ? aim.y-anchor.y : 0);
         z=visit.goal.z ?? visit.range;
         patch=null;
       } else if (this.command?.kind === "summon") {

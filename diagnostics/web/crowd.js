@@ -74,6 +74,7 @@ export class Crowd {
 
   update(boxes,t,camera) {
     if (t<=this.stamp) return [];
+    const previousStamp=this.stamp;
     this.stamp=t;
     const live=this.tracks.filter(p=>t-p.t<.85);
     const seen=new Set(),current=[];
@@ -86,8 +87,10 @@ export class Crowd {
       for (const [i,j] of assignment(edges.map(r=>r.map(e=>e.cost)),strong ? .84 : .6)) {
         const p=prior[i],q=candidates[j],e=edges[i][j];
         const dt=t-p.t;
-        const velocity=(v,d)=>.55*v+.45*d/Math.max(.06,dt);
+        const gap=p.t!==previousStamp;
+        const velocity=(v,d)=>gap ? 0 : .55*v+.45*d/Math.max(.06,dt);
         current.push({...q,t,camera,id:p.id,since:p.since,hits:p.hits+1,
+          reliability:gap ? 0 : Math.min(1,p.hits/3,q.confidence/.6),
           appearance:strong ? q.appearance ?? p.appearance : p.appearance,
           vx:velocity(p.vx,e.dx),vy:velocity(p.vy,e.dy),previous:p.interest});
         seen.add(p);

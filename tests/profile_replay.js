@@ -24,7 +24,7 @@ function profileReplay(lane) {
     if (done || events.length>=256) return;
     events.push([Math.round(performance.now()-began*1000),stage,id??null,reason??null]);
   }
-  let firstDepth, modelArrivals = 0;
+  let firstDepth, lastMap, modelArrivals = 0;
   function record(name, value) {
     if (!done && Number.isFinite(value)) {
       if (!timings.has(name)) timings.set(name, []);
@@ -73,9 +73,15 @@ function profileReplay(lane) {
         lastReason=goals.reason;
         event("gate",null,lastReason);
       }
+      const display=performance.now()/1000;
+      if (senses.frameTime!=null) record("inputAge",1000*(display-senses.frameTime));
       if (senses.depth) {
+        if (lastMap!==senses.depth) {
+          record("firstUse",1000*(display-senses.depth.stamp));
+          lastMap=senses.depth;
+        }
         firstDepth ??= t-began;
-        record("age",1000*(t-senses.depth.stamp));
+        record("age",1000*(display-senses.depth.stamp));
       }
       if (task?.planned && task.arrived && !prior?.arrived) modelArrivals++;
     },

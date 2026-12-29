@@ -15,6 +15,7 @@ let depthStatus="", lastJournal=0, lastSave=0;
 const memoryKey="companion.interactions.v2";
 let active = null, live = false, closed = false;
 let aspect = 16/9, selected = "browser", nextChoice = 0;
+let lastTick=0;
 let lastDraw = now(), frames = 0, rateStart = lastDraw;
 let lastStatus = "", statusTime = 0;
 let closeUp = false, drag = null, turn = 0;
@@ -564,9 +565,12 @@ function updateSession(state,t,dt) {
 function animate(ms) {
   if (closed) return;
   requestAnimationFrame(animate);
-  const t = ms/1000;
+  // The animation callback timestamp can precede an observation delivered
+  // on this turn. Use the same monotonic clock as inference completion.
+  const t = now();
   const dt = Math.max(0,t-lastDraw);
-  if (document.hidden || dt < 1/80) return;
+  if (document.hidden || ms-lastTick<1000/80 || !dt) return;
+  lastTick=ms;
   lastDraw = t;
   if (live) senses.register(t);
   if (t >= nextChoice) {

@@ -1,6 +1,6 @@
 import {rangeFor} from "./tracks.js";
 import {candidateViews, snapshotTargets} from "./goals.js";
-import {plane as referencePlane,depthAt} from "./spatial.js";
+import {plane as referencePlane,depthAt,registerDepth} from "./spatial.js";
 import {reconstruct,palmSurface} from "./affordance.js";
 import {decodeLayer, transport, depthOrder} from "./layers.js";
 import {foreground} from "./space.js";
@@ -102,7 +102,7 @@ export function coveredFeet(mask,state) {
 
 // Only one target consumes SAM memory. Hands take priority over persistent
 // foreground objects, followed by the head when no other target is present.
-export function promptFor(space,hands,t) {
+export function promptFor(space,hands,t,flight=null) {
   const hand=hands[0];
   let kind, box;
   if (hand?.length===21) {
@@ -111,13 +111,46 @@ export function promptFor(space,hands,t) {
     box=[Math.min(...xs)-.025,Math.min(...ys)-.04,Math.max(...xs)+.025,Math.max(...ys)+.04];
   } else {
     const active=space.active(t);
-    const object=active.find(o=>o.id===space.cover?.id) || active[0];
-    const region=object || (t-space.headStamp<.14 && space.head);
+    // Reserve the single segmentation slot for a potential occluder.
+    // Cover and hands keep priority even outside the projected path.
+    const relevant=box=>{
+      if (!flight) return true;
+      const {x,y,aspect,projectedSize:size}=flight;
+      const endX=x.p+.24*x.v,endY=y.p+.24*y.v;
+      return box.left<=Math.max(x.p,endX)+size/aspect &&
+        box.right>=Math.min(x.p,endX)-size/aspect &&
+        box.top<=Math.max(y.p,endY)+.5*size && box.bottom>=Math.min(y.p,endY)-1.5*size;
+    };
+    const object=active.find(o=>o.id===space.cover?.id) || active.find(relevant);
+    const region=object || (t-space.headStamp<.14 && space.head && relevant(space.head) && space.head);
     if (!region) return "";
     kind=object ? "object" : "head";
     box=[region.left,region.top,region.right,region.bottom];
   }
   return [kind,...box.map(n=>Math.min(1,Math.max(0,n)).toFixed(4))].join(",");
+}
+
+// Match late depth replies against observations from their input frame.
+// Empty detections are samples too. They invalidate an earlier positive.
+export class SensorHistory {
+  pose=[];
+  hands=[];
+
+  push(kind,t,value) {
+    const q=this[kind];
+    if (q.length && q.at(-1).t>=t) return;
+    q.push({t,value});
+    while (q.length>24 || t-q[0].t>.55) q.shift();
+  }
+
+  nearest(kind,t) {
+    let best;
+    for (const p of this[kind]) {
+      const dt=Math.abs(p.t-t);
+      if (dt<.09 && (!best || dt<Math.abs(best.t-t))) best=p;
+    }
+    return best?.value;
+  }
 }
 
 export class Senses {
@@ -136,6 +169,7 @@ export class Senses {
 
   reset() {
     this.cameraHistory=[];
+    this.samples=new SensorHistory();
     this.worker?.terminate();
     this.worker=null;
     this.ready=this.busy=this.busyPose=false;
@@ -208,6 +242,7 @@ export class Senses {
       this.previousHandStamp=this.handStamp;
       this.handStamp=stamp;
       this.hands=data.hands;
+      this.samples.push("hands",stamp,data.hands);
       const tracks=this.attention.observeHands(this.hands,data.sides,stamp,this.aspect);
       this.flight.space.observePalm(this.hands[0]?.[9],stamp);
       const surfaces=[];
@@ -257,6 +292,8 @@ export class Senses {
   observe(person, stamp) {
     if (stamp > this.personStamp && clock()-stamp < .135) {
       this.person=person;
+      const space=this.flight.space;
+      this.samples.push("pose",stamp,{person,head:space.headStamp===stamp ? space.head : null});
       this.personStamp=stamp;
     }
   }
@@ -312,6 +349,7 @@ export class Senses {
       this.flight.sites.clear();
       this.flight.camera.reset();
       this.cameraHistory=[];
+      this.samples=new SensorHistory();
       this.flight.supportMap=null;
       this.flight.unstableSites=[];
       this.flight.recover=this.flight.pursuit=null;
@@ -354,7 +392,7 @@ export class Senses {
       const minimum=route==="depth" ? .36 : 8;
       const seeking=route==="depth" && this.flight.candidate;
       const interval=route==="depth" && this.temporal && t-this.budget.start>.42 ?
-        (this.busyPose ? .15 : .075) : seeking ? .18 : Math.max(this.budget.interval(route,t),this.busyPose ? minimum : 0);
+        (t<this.budget.recover ? .15 : .065) : seeking ? .18 : Math.max(this.budget.interval(route,t),this.busyPose ? minimum : 0);
       if (!Number.isFinite(interval)) continue;
       // Under load, keep the heavier VLM pass out of the pose startup window.
       if (this.busyPose && route==="interpret" && t-this.budget.start<5) continue;
@@ -371,7 +409,7 @@ export class Senses {
     const pending=this.pending;
     const temporal=this.temporal && route==="depth";
     const support=route==="depth" && this.flight.footprint(reference);
-    const prompt=temporal ? promptFor(this.flight.space,stamp-this.handStamp<.135 ? this.hands : [],stamp) : "";
+    const prompt=temporal ? promptFor(this.flight.space,stamp-this.handStamp<.135 ? this.hands : [],stamp,this.flight) : "";
     pending.add(route);
     try {
       const response=await fetch(temporal ? "/temporal" : "/"+route,{
@@ -391,9 +429,11 @@ export class Senses {
         if (signal.aborted || clock()-stamp>.32) return;
         const plane=referencePlane;
         if (people) {
-          if (this.depth && Math.abs(this.depth.stamp-stamp)<.18) {
+          const map=this.depth && Math.abs(this.depth.stamp-stamp)<.18 ?
+            registerDepth(this.depth,reference,this.flight.camera.between(this.depth.reference,reference)) : null;
+          if (map) {
             for (const p of people) {
-              const value=depthAt(this.depth,{x:(p.left+p.right)/2,y:p.top+.3*(p.bottom-p.top)});
+              const value=depthAt(map,{x:(p.left+p.right)/2,y:p.top+.3*(p.bottom-p.top)});
               if (value!=null) p.z=rangeFor(value,plane);
             }
           }
@@ -409,10 +449,9 @@ export class Senses {
         const now=clock();
         if (signal.aborted || now-stamp>.45) return;
         this.depth={...info,...decodeLayer(info,bytes),reference,stamp};
-        const person=now-this.personStamp<.135 ? this.person : null;
-        const hands=now-this.handStamp<.135 ? this.hands : [];
+        const {person=null,head=null}=this.samples.nearest("pose",stamp) ?? {};
+        const hands=this.samples.nearest("hands",stamp) ?? [];
         const space=this.flight.space;
-        const head=now-space.headStamp<.42 ? space.head : null;
         const plane=referencePlane;
         space.update(foreground(this.depth,person,hands,head,plane),stamp,this.aspect);
         this.attention.observeScene(space,info.world,stamp,[],null,head);
@@ -485,7 +524,7 @@ export class Senses {
     ctx.drawImage(layer,0,0,width,height);
     const palm=t-this.handStamp<.13 && this.hands.length===1 ? this.hands[0][9] : null;
     const data=ctx.getImageData(0,0,width,height).data;
-    this.frames.push({data,t,palm,targets:snapshotTargets(this.attention,t)});
+    this.frames.push({data,t,palm,targets:snapshotTargets(this.attention,this.frameTime,this.flight)});
     if (this.frames.length>3) this.frames.shift();
     if (!send || this.frames.length<3) return;
     const positions=this.frames.every(f=>f.palm) ? this.frames.flatMap(({palm})=>
@@ -494,6 +533,13 @@ export class Senses {
     const options=goals.alternatives(this.attention,this.flight,t);
     if (!options.length && t<this.sceneAfter) return;
     if (options.length && this.sceneAfter>0 && t>=this.sceneAfter) options.length=0;
+    for (const o of options) {
+      const target=this.frames[2].targets.get(o.id);
+      if (target?.source) {
+        o.row[1]=Math.max(0,Math.min(100,Math.round(100*target.x)));
+        o.row[2]=Math.max(0,Math.min(100,Math.round(100*target.y)));
+      }
+    }
     const views=candidateViews(options,this.frames,this.flight,t);
     const capture={options,views,kind:this.flight.contact,touch:this.flight.touchTime,x:state.x,y:state.y,
       stamp:t,reference:this.current,tracks:this.flight.space.snapshot(t),positions};

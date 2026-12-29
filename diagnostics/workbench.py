@@ -72,7 +72,7 @@ STATIC = {
     "stage.css": "text/css",
     **{name + ".js": "text/javascript" for name in (
         "stage", "mind", "goals", "glider", "flight", "habitat", "support", "vision-worker", "face-worker", "portrait",
-        "spatial", "affordance", "layers", "space", "tracks", "crowd", "room", "senses", "optics", "hands", "hand-worker",
+        "spatial", "affordance", "layers", "space", "tracks", "crowd", "trajectory", "room", "senses", "optics", "hands", "hand-worker",
     )},
 }
 VIEWER = {

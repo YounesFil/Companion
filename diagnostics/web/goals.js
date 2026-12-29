@@ -5,10 +5,13 @@ const manual=(f,t)=>f.pointer?.manual && f.pointer.until>t;
 
 // Preserve only current numeric observations while the three frames are
 // buffered. A reappearing track must never inherit another subject's crop.
-export function snapshotTargets(m,t) {
+export function snapshotTargets(m,t,flight) {
   const result=new Map();
   for (const p of m.interests.values()) {
-    if (t-p.t<=.35) result.set(p.id,{since:p.since,x:p.x,y:p.y,z:p.z,t:p.t,vx:p.vx,vy:p.vy,reliability:p.reliability});
+    if (t-p.t>.35) continue;
+    const view=p.body && flight ? flight.estimate(p,t) : p;
+    result.set(p.id,{since:p.since,x:view.x,y:view.y,z:p.z,t:p.t,vx:p.vx,vy:p.vy,
+      reliability:p.reliability,source:p.body ? p : undefined});
   }
   return result;
 }
@@ -22,7 +25,7 @@ export function candidateViews(options,frames,f,t) {
       return prior?.since===since ? [percent(prior.x),percent(prior.y)] : [-1,-1];
     });
     const p=frames[2].targets.get(id);
-    const q=f.viewpoint(p,t);
+    const q=f.viewpoint(p.source ?? p,t);
     const travel=q && distance(f,q);
     const allowed=q && travel>=.13 && travel<=1.1;
     const separation=allowed ? Math.hypot((q.x-p.x)*f.aspect,q.y-p.y) : null;
@@ -430,16 +433,22 @@ export class Goals {
       f.hover={x:f.x.p,y:f.y.p};
       return this.startInquiry(m,f,t,better);
     }
-    const goal=f.viewpoint(p,t,task.goal);
+    const anchor=p.body ? f.estimate(p,t) : null;
+    const prior=anchor && task.anchor && task.goal ? {...task.goal,
+      x:task.goal.x+anchor.x-task.anchor.x,y:task.goal.y+anchor.y-task.anchor.y} : task.goal;
+    const goal=f.viewpoint(p,t,prior);
     if (!goal) return this.finish(m,f,task,t,"blocked");
     task.goal=goal;
     task.target=p;
-    if (task.arrived && t-task.arrived>.32 && !task.scanned && t-p.t<.25) {
+    task.anchor=anchor;
+    // Acquire a stable view before starting a second inspection angle.
+    if (task.arrived && t-task.arrived>.32 && !task.scanned && t-p.t<.25 &&
+        (!anchor || (task.stableFrom!=null && t-task.stableFrom>=.7))) {
       task.scanned=true;
-      task.inspection=f.nextView(p,t,goal,m.curiosity);
+      task.inspection=f.nextView(task.anchor ?? p,t,goal,m.curiosity);
     }
     if (task.inspection) {
-      const q=f.followView(p,t,task.inspection);
+      const q=f.followView(task.anchor ?? p,t,task.inspection);
       if (q) task.goal=q;
       else task.inspection=null;
     }
@@ -448,8 +457,8 @@ export class Goals {
       this.trace?.("launch",task.id);
       m.express("Curious","Investigating "+p.kind,"A closer look.");
     }
-    const atView=task.moving && t-p.t<.4 && Math.abs(f.z.p-(goal.z ?? task.range))<.07 &&
-      distance(f,goal)<.055;
+    const atView=task.moving && t-p.t<.4 && Math.abs(f.z.p-(task.goal.z ?? task.range))<.07 &&
+      distance(f,task.goal)<.055;
     task.stableFrom=atView ? task.stableFrom ?? t : null;
     if (!task.arrived && atView && t-task.stableFrom>=.1) {
       task.arrived=t;
