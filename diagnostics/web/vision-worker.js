@@ -24,7 +24,7 @@ function startFaces() {
   };
 }
 
-function detectFaces(bitmap, stamp) {
+function detectFaces(bitmap, stamp, scanTiles) {
   if (!faces || resolveFrame) return [];
   return new Promise(resolve => {
     const timer = setTimeout(() => resolve([]), 100);
@@ -32,7 +32,7 @@ function detectFaces(bitmap, stamp) {
       clearTimeout(timer);
       resolve(boxes);
     };
-    faces.postMessage({bitmap, stamp});
+    faces.postMessage({bitmap, stamp, scanTiles});
   });
 }
 
@@ -80,9 +80,9 @@ initialize().catch(error => {
   postMessage({kind: "failed", message: String(error).slice(0, 200)});
 });
 
-self.onmessage = async ({data: {bitmap, stamp, sequence}}) => {
+self.onmessage = async ({data: {bitmap, stamp, sequence, scanTiles}}) => {
   try {
-    const boxes=detectFaces(bitmap, stamp);
+    const boxes=detectFaces(bitmap, stamp, scanTiles);
     const aspect=bitmap.width/bitmap.height;
     let observed;
     tracker.detectForVideo(bitmap, stamp, result => {

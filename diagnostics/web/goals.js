@@ -306,7 +306,7 @@ export class Goals {
     // Protect the initial approach and require a persistent advantage.
     if (t<this.switchAfter || t-task.start<.85) return null;
     const incumbent=this.evaluate(m,f,current,t);
-    const margin=task.arrived ? .12 : .35;
+    const margin=.35;
     const floor=Math.max(.95,(incumbent.utility ?? .75)+margin);
     let best=null;
     for (const p of m.interests.values()) {
@@ -342,9 +342,44 @@ export class Goals {
     return true;
   }
 
+  // Yield all control to avoidance. Retain only the unfinished intention,
+  // never its previous position, route or authority to move.
+  yieldToHand(m,f,t) {
+    const task=m.inquiry;
+    if (!task?.moving || task.arrived || task.retried || !task.id.startsWith("personB") ||
+        f.command || f.space.cover || manual(f,t) || f.mode!=="auto") return false;
+    this.deferred={id:task.id,since:task.since,until:task.until,planned:task.planned,stamp:t};
+    this.trace?.("yield-hand",task.id);
+    m.inquiry=f.pursuit=null;
+    return true;
+  }
+
+  recover(m,f,t,resting) {
+    const saved=this.deferred;
+    const blocked=this.constraint(m,f,t,resting);
+    const p=m.interests.get(saved.id);
+    if (t>=saved.until || (p && p.since!==saved.since) ||
+        (!p && !m.missingPerson(saved.id,t)) || (blocked && blocked!=="caution")) {
+      this.trace?.("abandoned",saved.id,blocked || (t>=saved.until ? "timeout" : "lost"));
+      this.deferred=null;
+      return false;
+    }
+    this.reason="waiting for clearance";
+    if (blocked || !p || p.t<=Math.max(saved.stamp,m.cautionUntil,f.blockUntil) || t-p.t>.2) return true;
+    const goal=f.viewpoint(p,t);
+    if (!goal) return true;
+    this.deferred=null;
+    this.trace?.("replan",saved.id);
+    this.startInquiry(m,f,t,{p,goal,planned:saved.planned});
+    m.inquiry.until=saved.until;
+    m.inquiry.retried=true;
+    return true;
+  }
+
   update(m,f,t,resting) {
     const task=m.inquiry;
     if (!task) {
+      if (this.deferred && this.recover(m,f,t,resting)) return true;
       const choice=this.select(m,f,t,resting);
       if (!choice || choice.watching) return Boolean(choice);
       return this.startInquiry(m,f,t,choice);
@@ -352,7 +387,7 @@ export class Goals {
     this.reason="other goal";
     this.reasons.set(task.id,{reason:"engaged"});
     const p=m.interests.get(task.id);
-    const waiting=!p && task.suspended && m.people.missing(task.id,t);
+    const waiting=!p && task.suspended && m.missingPerson(task.id,t);
     const stop=this.constraint(m,f,t,resting) ||
       (f.pursuit!==task && "interrupted") || (t>task.until && "timeout") ||
       (!waiting && (!p || t-p.t>=.58 || p.since!==task.since) ? "lost" : null);
@@ -385,7 +420,9 @@ export class Goals {
         if (choice?.watching) return true;
       }
     }
-    const better=!task.planned && this.challenger(m,f,t,task,p);
+    // Finish an acquired view before a competing interest preempts it.
+    // Safety, lost evidence and explicit commands still win above.
+    const better=!task.arrived && !task.planned && this.challenger(m,f,t,task,p);
     if (better) {
       this.remember(m,task.id,t,"yielded",Boolean(task.arrived));
       this.reasons.set(task.id,{reason:"yielded"});

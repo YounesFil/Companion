@@ -1,4 +1,5 @@
 import {PairTracker, PersonTracks} from "./tracks.js";
+import {Crowd} from "./crowd.js";
 import {Goals} from "./goals.js";
 // The interpreter can bias one choice. Only current local observations can
 // supply a target. Flight owns contact, steering and immediate collision reflexes.
@@ -76,6 +77,8 @@ export class Attention {
     this.handsAt=-Infinity;
     this.peopleAt=now;
     this.people=new PersonTracks();
+    this.crowd=new Crowd();
+    this.bodyTime=-Infinity;
     this.motionSerial=0;
     this.interests=new Map();
     this.experience=new Map();
@@ -259,6 +262,17 @@ export class Attention {
     return next;
   }
 
+  observeBodies(boxes,t,camera) {
+    if (t<=this.crowd.stamp) return;
+    const current=this.crowd.update(boxes,t,camera);
+    if (current.length) this.bodyTime=t;
+    if (t-this.bodyTime<.85) this.publishPeople(current,t);
+  }
+
+  missingPerson(id,t) {
+    return this.people.missing(id,t) || this.crowd.missing(id,t);
+  }
+
   observePeople(people,t,pose,aspect=1,camera) {
     if (t<=this.peopleAt) return;
     this.peopleAt=t;
@@ -269,7 +283,19 @@ export class Attention {
     if (pose?.owner!=null && !points.some(q=>q.owner===pose.owner)) {
       points.push({x:pose.face.x,y:pose.face.y,owner:pose.owner,start:pose.since});
     }
-    const current=this.people.update(points,t,aspect,camera);
+    if (t-this.bodyTime<.85 && t-this.crowd.stamp<.35) {
+      this.people.visible.clear();
+      for (const q of points) {
+        const matches=this.crowd.tracks.filter(p=>p.t===this.crowd.stamp && p.hits>=2 &&
+          Math.abs(q.x-p.x)<p.w*.5 && Math.abs(q.y-p.y)<p.h*.25);
+        if (matches.length===1) this.people.visible.set(q.owner,matches[0].id);
+      }
+      return;
+    }
+    this.publishPeople(this.people.update(points,t,aspect,camera),t);
+  }
+
+  publishPeople(current,t) {
     for (const id of this.interests.keys()) {
       if (id.startsWith("person")) this.interests.delete(id);
     }
@@ -388,8 +414,15 @@ export class Attention {
       this.absentSince = null;
     } else this.absentSince ??= now;
 
+    if (flight.command || flight.space.cover || flight.mode!=="auto" || flight.pointer?.manual)
+      this.goals.deferred=null;
     if (this.inquiry && (close || now<flight.alertUntil || flight.command || flight.space.cover)) {
-      this.goals.finish(this,flight,this.inquiry,now,close || now<flight.alertUntil ? "caution" : "occupied");
+      this.goals.trace?.("safety",this.inquiry.id,close ? "hand" :
+        now<flight.alertUntil ? flight.alertCause : "occupied");
+      const handAlert=close || (now<flight.alertUntil && flight.alertCause==="hand");
+      if (!handAlert || !this.goals.yieldToHand(this,flight,now)) {
+        this.goals.finish(this,flight,this.inquiry,now,close || now<flight.alertUntil ? "caution" : "occupied");
+      }
       this.nextInquiry=now+(close ? .85 : 3);
     }
     if (close || (lost && !flight.pursuit) || now < flight.alertUntil) {

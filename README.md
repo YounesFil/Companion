@@ -2,7 +2,7 @@
 
 Companion is a Windows webcam prototype. It draws an articulated 3D glider over live video and estimates where the character can perch. I built it to explore how much contact, occlusion and movement I could infer from one RGB camera.
 
-The browser tracks one body, up to five head regions and two hands and renders the glider with Three.js. A local Python server runs image analysis. The controller scores possible actions using movement, recent observations and travel distance. An optional [local visual model](GUIDE.md#pytorch-visual-review) compares three recent frames and can propose a target to watch or inspect. The flight policy is written in JavaScript.
+The browser estimates one skeleton, up to five head regions and two hands. It renders the glider with Three.js. With the optional YOLOX detector, the browser can also follow multiple people using body boxes. A local Python server runs image analysis. The controller scores possible actions using movement, recent observations and travel distance. An optional [local visual model](GUIDE.md#pytorch-visual-review) compares three recent frames and can propose a target to watch or inspect. The flight policy is written in JavaScript.
 
 **Current limitations.** The character can hover for long periods, lose its perch during movement and appear on the wrong side of a hand. Tracks can split or swap under occlusion. The model can choose only among observed tracks and can mistake a visible category for the wrong instance. Depth is relative. The glider has a fixed size in relative scene units. Its projected size and gaze depend on estimated depth and an assumed field of view. The optional 3D view shows sparse estimates from recent frames. It cannot tell whether an unseen surface is still there.
 

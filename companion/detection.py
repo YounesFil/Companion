@@ -32,9 +32,10 @@ def anchors():
 GRID = anchors()
 
 
-def decode(prediction, width, height):
+def decode(prediction, width, height, *, people=False):
     scores = prediction[:, 4] * prediction[:, 5:].max(axis=1)
-    selected = (scores >= .4) & np.isfinite(scores)
+    threshold = np.where(prediction[:, 5] == prediction[:, 5:].max(axis=1), .16, .4) if people else .4
+    selected = (scores >= threshold) & np.isfinite(scores)
     if not selected.any():
         return []
     rows, grid, confidence = prediction[selected], GRID[selected], scores[selected]
@@ -47,18 +48,21 @@ def decode(prediction, width, height):
     classes = rows[:, 5:].argmax(axis=1)
     objects = []
     for cls in np.unique(classes):
-        if cls == 0:  # Human geometry comes from the separate body tracker.
+        if cls == 0 and not people:
             continue
         indices = np.flatnonzero(classes == cls)
         boxes = np.column_stack((start, end-start))[indices]
-        keep = cv2.dnn.NMSBoxes(boxes.tolist(), confidence[indices].tolist(), .4, .5)
+        keep = cv2.dnn.NMSBoxes(boxes.tolist(), confidence[indices].tolist(),
+                                .16 if cls == 0 else .4, .5)
         for i in indices[np.asarray(keep, dtype=int).ravel()]:
             if not np.all(end[i]-start[i] > .02):
                 continue
             objects.append(dict(label=LABELS[cls], confidence=round(float(confidence[i]), 3),
                                 left=float(start[i, 0]), top=float(start[i, 1]),
                                 right=float(end[i, 0]), bottom=float(end[i, 1])))
-    return sorted(objects, key=lambda p: -p["confidence"])[:10]
+    objects.sort(key=lambda p: -p["confidence"])
+    return ([p for p in objects if p["label"] != "person"][:10]
+            + [p for p in objects if p["label"] == "person"][:20])
 
 
 def appearance(rgb, box):
@@ -91,7 +95,7 @@ class Detector:
         self.session.disable_fallback()
         self.input = self.session.get_inputs()[0].name
 
-    def infer(self, rgb):
+    def infer(self, rgb, *, people=False):
         h, w = rgb.shape[:2]
         scale = SIDE / max(h, w)
         w, h = round(w*scale), round(h*scale)
@@ -99,7 +103,7 @@ class Detector:
         padded[:h, :w] = cv2.resize(rgb, (w, h))
         tensor = cv2.dnn.blobFromImage(padded)
         output = self.session.run(None, {self.input: tensor})[0]
-        objects = decode(output[0], w, h)
+        objects = decode(output[0], w, h, people=people)
         for box in objects:
             box["appearance"] = appearance(rgb, box)
         return objects

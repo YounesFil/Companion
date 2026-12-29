@@ -72,7 +72,7 @@ STATIC = {
     "stage.css": "text/css",
     **{name + ".js": "text/javascript" for name in (
         "stage", "mind", "goals", "glider", "flight", "habitat", "support", "vision-worker", "face-worker", "portrait",
-        "spatial", "affordance", "layers", "space", "tracks", "room", "senses", "optics", "hands", "hand-worker",
+        "spatial", "affordance", "layers", "space", "tracks", "crowd", "room", "senses", "optics", "hands", "hand-worker",
     )},
 }
 VIEWER = {
@@ -407,6 +407,10 @@ class Handler(BaseHTTPRequestHandler):
                                           tuple(sequence[:-1]), positions, **context)
                     return self.result(review=review, engine="2B" if isinstance(model, VisualReviewer) else "4B")
                 if self.path == "/objects":
+                    if self.headers.get("X-People") == "1":
+                        boxes = model.infer(rgb, people=True)
+                        return self.result(objects=[p for p in boxes if p["label"] != "person"],
+                                           people=[p for p in boxes if p["label"] == "person"])
                     return self.result(objects=model.infer(rgb))
                 if self.path == "/articulation":
                     return self.result(hand=model.infer(rgb))

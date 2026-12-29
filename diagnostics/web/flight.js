@@ -217,6 +217,7 @@ export class Flight {
       if (this.landed && this.contact === "shoulder") {
         if ((rising || moved) && this.side===side) this.lift(now,"motionLoss");
         else this.loseSupport(now);
+        this.alertCause="support";
         this.alertUntil = now + .55;
         this.blockUntil = Math.max(this.blockUntil,now+(this.recover?.until>now ? .28 : .8));
       }
@@ -372,6 +373,16 @@ export class Flight {
       Math.hypot((q.wrist.x-p.x)*this.aspect,q.wrist.y-p.y)<.145);
   }
 
+  // Reserve the same wrist clearance during planning that the emergency
+  // reflex enforces in flight. The route is expressed at the feet.
+  wristBarriers(t) {
+    if (!this.pose || t-this.sampleTime>ageLimit) return [];
+    const dx=.17/this.aspect;
+    return this.pose.hands.filter(p=>!this.supportingWrist(p,t) && !this.space.separated(p,t))
+      .map(p=>({left:p.x-dx,right:p.x+dx,top:p.y+.4*this.projectedSize-.17,
+        bottom:p.y+.4*this.projectedSize+.17}));
+  }
+
   chooseSupport(t,shoulderReady) {
     const candidates=[];
     if (this.preference!=="desk" && shoulderReady) {
@@ -408,6 +419,7 @@ export class Flight {
     const z=Number.isFinite(target.z) ? clamp(target.z,.78,1.32) : prior?.z;
     const nearest=Math.min(1,z ?? 1,this.z.p);
     const boxes=this.space.barriers(t,size*1.1/nearest,aspect);
+    boxes.push(...this.wristBarriers(t));
     const bounds=flightBounds(size,aspect,z ?? 1);
     const r=Math.max(.23,size*1.12)/nearest;
     let best=null, cost=Infinity, fallback=null, fallbackCost=Infinity;
@@ -464,6 +476,7 @@ export class Flight {
       y:target.y+path.radius*Math.sin(a)+scale*.44,z:path.z};
     const bounds=flightBounds(scale,aspect,q.z ?? 1);
     const boxes=this.space.barriers(t,scale*1.1/Math.min(1,q.z ?? 1,this.z.p),aspect);
+    boxes.push(...this.wristBarriers(t));
     if (q.x<bounds.left || q.x>bounds.right || q.y<bounds.top || q.y>bounds.bottom ||
         !clearPath(from,q,boxes)) return null;
     return q;
@@ -577,6 +590,7 @@ export class Flight {
       Math.hypot((p.x-this.x.p)*aspect, p.y-this.y.p+this.projectedSize*.4) < .17
     );
     if (near) {
+      this.alertCause="hand";
       this.alertUntil = now + .44;
       this.blockUntil = now + .68;
     }
@@ -681,6 +695,7 @@ export class Flight {
     const start={x:this.x.p,y:this.y.p};
     const bodySize=this.scale/Math.min(z,this.z.p);
     const boxes=stage ? [] : this.space.barriers(now,bodySize,aspect,cover?.id,settled && patch);
+    if (visit) boxes.push(...this.wristBarriers(now));
     if (boxes.length) {
       // The filtered target can lag a fresh measurement into the head
       // margin. Replant only within one short, clear step on the same strip.

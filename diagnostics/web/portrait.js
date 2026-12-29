@@ -191,7 +191,7 @@ export class Portrait {
     if (this.image.height !== h) this.image.height = h;
     this.context.drawImage(video, 0, 0, w, h);
     const bitmap = this.image.transferToImageBitmap();
-    this.worker.postMessage({bitmap, stamp, sequence: ++this.sequence}, [bitmap]);
+    this.worker.postMessage({bitmap, stamp, scanTiles:this.scanTiles, sequence: ++this.sequence}, [bitmap]);
     this.timeout = setTimeout(() => {
       this.reset();
       this.onStatus("Pose offline");

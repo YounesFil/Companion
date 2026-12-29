@@ -1,5 +1,6 @@
+import {rangeFor} from "./tracks.js";
 import {candidateViews, snapshotTargets} from "./goals.js";
-import {plane as referencePlane} from "./spatial.js";
+import {plane as referencePlane,depthAt} from "./spatial.js";
 import {reconstruct,palmSurface} from "./affordance.js";
 import {decodeLayer, transport, depthOrder} from "./layers.js";
 import {foreground} from "./space.js";
@@ -293,38 +294,40 @@ export class Senses {
       const sy=Math.max(0,Math.min(h-64,Math.round(focus.y*h-32)));
       this.detail.drawImage(source,sx,sy,96,64,0,0,96,64);
       this.habitat.sampleImage(image,t,this.detail.getImageData(0,0,96,64),h);
-      const {cut}=change(this.view,image.data);
-      this.view=image.data;
-      if (cut) {
-        this.motionFrame=this.flight.motionSpot=null;
-        this.controller.abort();
-        this.controller=new AbortController();
-        this.pending=new Set();
-        this.flight.observeDesk(null,t,clock());
-        this.flight.observe(null,t,clock());
-        this.viewId=crypto.randomUUID();
-        this.flight.space.clear();
-        this.flight.scan=this.flight.scoutAt=this.flight.visits=null;
-        this.flight.sites.clear();
-        this.flight.camera.reset();
-        this.cameraHistory=[];
-        this.flight.supportMap=null;
-        this.flight.unstableSites=[];
-        this.flight.recover=this.flight.pursuit=null;
-        this.flight.supports.clear();
-        this.frames=[];
-        this.refinement=null;
-        this.flight.command=null;
-        this.attention.resetScene(clock(),true);
-        this.layer=this.depth=this.person=null;
-        this.previousHands=this.hands=[];
-        this.suspect=this.blockedSince=null;
-        this.report("check","");
-        this.handStamp=this.personStamp=t;
-        this.preview(null);
-        this.flight.pointer=null;
-        this.report("interpret","Checking scene");
-      }
+    }
+    // Camera motion accumulates across the slower lighting interval.
+    // Test continuity between consecutive inputs before resetting tracks.
+    const {cut}=change(this.view,image.data);
+    this.view=image.data;
+    if (cut) {
+      this.motionFrame=this.flight.motionSpot=null;
+      this.controller.abort();
+      this.controller=new AbortController();
+      this.pending=new Set();
+      this.flight.observeDesk(null,t,clock());
+      this.flight.observe(null,t,clock());
+      this.viewId=crypto.randomUUID();
+      this.flight.space.clear();
+      this.flight.scan=this.flight.scoutAt=this.flight.visits=null;
+      this.flight.sites.clear();
+      this.flight.camera.reset();
+      this.cameraHistory=[];
+      this.flight.supportMap=null;
+      this.flight.unstableSites=[];
+      this.flight.recover=this.flight.pursuit=null;
+      this.flight.supports.clear();
+      this.frames=[];
+      this.refinement=null;
+      this.flight.command=null;
+      this.attention.resetScene(clock(),true);
+      this.layer=this.depth=this.person=null;
+      this.previousHands=this.hands=[];
+      this.suspect=this.blockedSince=null;
+      this.report("check","");
+      this.handStamp=this.personStamp=t;
+      this.preview(null);
+      this.flight.pointer=null;
+      this.report("interpret","Checking scene");
     }
     this.flight.camera.push(this.current,t);
     this.cameraHistory.push(this.flight.camera.poses.get(this.current));
@@ -340,7 +343,7 @@ export class Senses {
       this.worker.postMessage({bitmap,stamp:ms,refine},[bitmap]);
     }
     let frame;
-    if (this.objects && !this.pending.has("objects") && t-this.last.objects>=.16 &&
+    if (this.objects && !this.pending.has("objects") && t-this.last.objects>=.09 &&
         t-this.budget.start>.5) {
       this.last.objects=t;
       frame=sample(this.input,source);
@@ -375,6 +378,7 @@ export class Senses {
         method:"POST",body:frame.data,cache:"no-store",
         headers:{"Content-Type":"application/octet-stream","X-Companion":this.token,
           "X-Width":String(frame.width),"X-Height":String(frame.height),
+          ...(route==="objects" ? {"X-People":"1"} : {}),
           ...(support ? {"X-Footprint":[support.x,support.y,support.depth].join(",")} : {}),
           ...(temporal ? {"X-View":this.viewId,"X-Prompt":prompt} : {})},
         signal:AbortSignal.any([signal,AbortSignal.timeout(temporal || (route==="objects" && !this.detectorReady) ? 90000 : 6000)]),
@@ -382,10 +386,19 @@ export class Senses {
       if (signal.aborted || response.status===429) return;
       if (!response.ok) throw Error("Model unavailable");
       if (route==="objects") {
-        const {objects}=await response.json();
+        const {objects,people}=await response.json();
         this.detectorReady=true;
         if (signal.aborted || clock()-stamp>.32) return;
         const plane=referencePlane;
+        if (people) {
+          if (this.depth && Math.abs(this.depth.stamp-stamp)<.18) {
+            for (const p of people) {
+              const value=depthAt(this.depth,{x:(p.left+p.right)/2,y:p.top+.3*(p.bottom-p.top)});
+              if (value!=null) p.z=rangeFor(value,plane);
+            }
+          }
+          this.attention.observeBodies(people,stamp,this.cameraAt(stamp));
+        }
         this.flight.space.observeActivity(objects,stamp,this.aspect,this.depth,plane);
         this.attention.observeObjects(this.flight.space,stamp);
         return;

@@ -285,6 +285,7 @@ function frame(image, width, height, time) {
     senses.start(motion,attention,aspect);
     if (!portrait.worker) portrait.start();
   }
+  portrait.scanTiles=time/1000-attention.bodyTime>.85;
   portrait.sample(image, width, height, time);
   senses.sample(image,time);
 }
@@ -522,6 +523,12 @@ function showTracks(t) {
     const id=attention.people.visible.get(p.owner);
     label(p.left*width,p.top*height,id || "Face",id);
     ctx.strokeRect(p.left*width,p.top*height,(p.right-p.left)*width,(p.bottom-p.top)*height);
+  }
+  for (const p of attention.crowd.tracks) {
+    if (p.t!==attention.crowd.stamp || t-p.t>.25 || p.hits<2) continue;
+    const x=(p.x-.5*p.w)*width,y=(p.y-.18*p.h)*height;
+    label(x,y,p.id,p.id);
+    ctx.strokeRect(x,y,p.w*width,p.h*height);
   }
   for (const p of attention.handTracks) if (t-p.t<.135) {
     label(p.x*width,p.y*height-14,"Hand "+p.id,"hand"+p.id);

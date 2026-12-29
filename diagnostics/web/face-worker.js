@@ -9,13 +9,13 @@ const faces = await FaceDetector.createFromOptions(files, {
 const tile=new OffscreenCanvas(192,192);
 const ctx=tile.getContext("2d");
 
-self.onmessage = ({data: {bitmap}}) => {
+self.onmessage = ({data: {bitmap, scanTiles=true}}) => {
   try {
     const boxes=faces.detect(bitmap).detections.map(d=>d.boundingBox);
     // The short-range model shrinks distant faces below its useful scale.
     // Skip the second pass when a nearby person already fills the view.
     const {width,height}=bitmap;
-    if (!boxes.some(b=>b.width>.2*width)) {
+    if (scanTiles && !boxes.some(b=>b.width>.2*width)) {
       const size=Math.ceil(.64*Math.max(width,height));
       const offsets=n=>n<=size ? [(n-size)/2] : [0,n-size];
       for (const x of offsets(width)) for (const y of offsets(height)) {
