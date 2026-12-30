@@ -1,4 +1,4 @@
-import {rangeFor} from "./tracks.js";
+import {depthOffset,rangeFor} from "./tracks.js";
 import {candidateViews, snapshotTargets} from "./goals.js";
 import {plane as referencePlane,depthAt,registerDepth} from "./spatial.js";
 import {reconstruct,palmSurface} from "./affordance.js";
@@ -135,6 +135,15 @@ export function promptFor(space,hands,t,flight=null) {
 export class SensorHistory {
   pose=[];
   hands=[];
+  depth=[];
+
+  // A detector can finish after a newer depth request. Read the nearest
+  // observation in the detector image's coordinates, once for all subjects.
+  depthFor(t,reference,camera) {
+    const map=this.nearest("depth",t,.18);
+    if (!map || map.reference===reference) return map;
+    return registerDepth(map,reference,camera.between(map.reference,reference));
+  }
 
   push(kind,t,value) {
     const q=this[kind];
@@ -143,11 +152,11 @@ export class SensorHistory {
     while (q.length>24 || t-q[0].t>.55) q.shift();
   }
 
-  nearest(kind,t) {
+  nearest(kind,t,window=.09) {
     let best;
     for (const p of this[kind]) {
       const dt=Math.abs(p.t-t);
-      if (dt<.09 && (!best || dt<Math.abs(best.t-t))) best=p;
+      if (dt<window && (!best || dt<Math.abs(best.t-t))) best=p;
     }
     return best?.value;
   }
@@ -348,6 +357,8 @@ export class Senses {
       this.flight.scan=this.flight.scoutAt=this.flight.visits=null;
       this.flight.sites.clear();
       this.flight.camera.reset();
+      this.flight.sceneRange=false;
+      this.flight.depthView=null;
       this.cameraHistory=[];
       this.samples=new SensorHistory();
       this.flight.supportMap=null;
@@ -428,18 +439,20 @@ export class Senses {
         this.detectorReady=true;
         if (signal.aborted || clock()-stamp>.32) return;
         const plane=referencePlane;
+        const map=this.samples.depthFor(stamp,reference,this.flight.camera);
         if (people) {
-          const map=this.depth && Math.abs(this.depth.stamp-stamp)<.18 ?
-            registerDepth(this.depth,reference,this.flight.camera.between(this.depth.reference,reference)) : null;
+          // Subpixel predictions cannot establish a visible gap between
+          // the subject and the edge of the actual detector input.
+          for (const p of people) p.clipped=p.top*frame.height<1;
           if (map) {
             for (const p of people) {
               const value=depthAt(map,{x:(p.left+p.right)/2,y:p.top+.3*(p.bottom-p.top)});
-              if (value!=null) p.z=rangeFor(value,plane);
+              if (value!=null) p.z=rangeFor(value,plane,map);
             }
           }
           this.attention.observeBodies(people,stamp,this.cameraAt(stamp));
         }
-        this.flight.space.observeActivity(objects,stamp,this.aspect,this.depth,plane);
+        this.flight.space.observeActivity(objects,stamp,this.aspect,map,plane);
         this.attention.observeObjects(this.flight.space,stamp);
         return;
       }
@@ -449,6 +462,7 @@ export class Senses {
         const now=clock();
         if (signal.aborted || now-stamp>.45) return;
         this.depth={...info,...decodeLayer(info,bytes),reference,stamp};
+        this.samples.push("depth",stamp,this.depth);
         const {person=null,head=null}=this.samples.nearest("pose",stamp) ?? {};
         const hands=this.samples.nearest("hands",stamp) ?? [];
         const space=this.flight.space;
@@ -647,7 +661,7 @@ export class Senses {
       this.layer=transport(map,this.current,t);
     }
     const layer=this.layer;
-    const plane=referencePlane+(1/Math.max(.45,flight.z.p)-1)*185;
+    const plane=referencePlane+depthOffset(flight.z.p);
     if (layer) layer.order=depthOrder(layer,plane);
     flight.space.layer=layer;
   }

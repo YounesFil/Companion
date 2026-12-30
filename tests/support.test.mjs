@@ -131,3 +131,13 @@ test("reject a leaning face, nearby wrist or crossing forearm despite a smooth m
     assert.ok(right);
   }
 });
+
+test("finger landmarks must be visible and belong to the same wrist",()=>{
+  const points=portrait();
+  points[16]=point(.2,.2);
+  for (const i of [18,20,22]) points[i]=point(.25,.3);
+  const [hand]=observePose(points).hands;
+  assert.equal(hand.tips.length,3);
+  points[20].visibility=0;
+  assert.equal(observePose(points).hands[0].tips,undefined);
+});

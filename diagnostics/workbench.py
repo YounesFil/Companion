@@ -513,6 +513,7 @@ def main():
     backend = parser.add_mutually_exclusive_group()
     backend.add_argument("--world", action="store_true")
     backend.add_argument("--hybrid", action="store_true")
+    backend.add_argument("--scene-depth", action="store_true", help="Hybrid with a fixed depth scale per view")
     args = parser.parse_args()
     cv2.setNumThreads(1)
     url = f"http://127.0.0.1:{args.port}"
@@ -526,14 +527,14 @@ def main():
                     webbrowser.open(url)
                     return
         raise
-    if args.temporal or args.world or args.hybrid:
+    if args.temporal or args.world or args.hybrid or args.scene_depth:
         from companion.temporal import Stream
         from companion.articulation import HandRegressor
         server.models["/articulation"] = HandRegressor
         server.slots["/articulation"] = threading.Lock()
-        if args.world or args.hybrid:
-            from companion.spatial import WorldStream, HybridStream
-            server.models["/temporal"] = HybridStream if args.hybrid else WorldStream
+        if args.world or args.hybrid or args.scene_depth:
+            from companion.spatial import WorldStream, HybridStream, SceneStream
+            server.models["/temporal"] = SceneStream if args.scene_depth else HybridStream if args.hybrid else WorldStream
         else:
             server.models["/temporal"] = Stream
         server.slots["/temporal"] = threading.Lock()

@@ -116,6 +116,7 @@ export class Flight {
       this.depthView=null;
       return;
     }
+    this.sceneRange=!!map.world?.sceneRange;
     this.depthView=registerDepth(map,thumbnail,this.camera.between(map.reference,thumbnail));
     this.enableSpatial();
   }
@@ -374,14 +375,35 @@ export class Flight {
       Math.hypot((q.wrist.x-p.x)*this.aspect,q.wrist.y-p.y)<.145);
   }
 
-  // Reserve the same wrist clearance during planning that the emergency
-  // reflex enforces in flight. The route is expressed at the feet.
+  // Expand the visible hand by the character footprint about its soles.
+  // The pose model has three fingertip landmarks for each wrist. When it
+  // loses them, keep the original conservative wrist-only clearance.
+  wristBounds(p) {
+    const s=this.projectedSize, a=this.aspect;
+    if (!p.tips) return {left:p.x-.17/a,right:p.x+.17/a,
+      top:p.y+.4*s-.17,bottom:p.y+.4*s+.17};
+    const points=[p,...p.tips];
+    const xs=points.map(q=>q.x),ys=points.map(q=>q.y);
+    const pad=Math.max(...p.tips.map(q=>Math.hypot((q.x-p.x)*a,q.y-p.y)))/4;
+    return {left:Math.min(...xs)-(.47*s+pad)/a,right:Math.max(...xs)+(.47*s+pad)/a,
+      top:Math.min(...ys)-.04*s-pad,bottom:Math.max(...ys)+s+pad};
+  }
+
+  closeWrist(t) {
+    if (!this.pose || t-this.sampleTime>ageLimit) return;
+    return this.pose.hands.find(p=>{
+      if (this.supportingWrist(p,t) || this.space.separated(p,t)) return false;
+      if (!p.tips) return Math.hypot((p.x-this.x.p)*this.aspect,
+        p.y-this.y.p+this.projectedSize*.4)<.17;
+      const b=this.wristBounds(p);
+      return this.x.p>b.left && this.x.p<b.right && this.y.p>b.top && this.y.p<b.bottom;
+    });
+  }
+
   wristBarriers(t) {
     if (!this.pose || t-this.sampleTime>ageLimit) return [];
-    const dx=.17/this.aspect;
     return this.pose.hands.filter(p=>!this.supportingWrist(p,t) && !this.space.separated(p,t))
-      .map(p=>({left:p.x-dx,right:p.x+dx,top:p.y+.4*this.projectedSize-.17,
-        bottom:p.y+.4*this.projectedSize+.17}));
+      .map(p=>this.wristBounds(p));
   }
 
   chooseSupport(t,shoulderReady) {
@@ -421,7 +443,11 @@ export class Flight {
     const start={x:this.x.p,y:this.y.p};
     const distance=(p,q)=>Math.hypot((p.x-q.x)*aspect,p.y-q.y);
     const aim=target.body ? this.estimate(target,t) : predict(target,t-(target.t ?? t)+.18);
-    const z=Number.isFinite(target.z) ? clamp(target.z,.78,1.32) : prior?.z;
+    const view=this.depthView;
+    const sceneRange=view?.world?.sceneRange ?? this.sceneRange;
+    const measured=sceneRange && !Number.isFinite(target.z) ?
+      fixation(aim,plane,view,aspect)?.range : target.z;
+    const z=Number.isFinite(measured) ? (sceneRange ? measured : clamp(measured,.78,1.32)) : prior?.z;
     const nearest=Math.min(1,z ?? 1,this.z.p);
     const boxes=this.space.barriers(t,size*1.1/nearest,aspect);
     boxes.push(...this.wristBarriers(t));
@@ -600,9 +626,7 @@ export class Flight {
       shoulderSize(this.span,aspect));
     this.scale = blend(this.scale, size, 5, dt);
     const hand = body?.hands.find(p => p.y < body.face.y + .1);
-    const near = body?.hands.find(p => !this.supportingWrist(p,now) && !this.space.separated(p,now) &&
-      Math.hypot((p.x-this.x.p)*aspect, p.y-this.y.p+this.projectedSize*.4) < .17
-    );
+    const near = this.closeWrist(now);
     if (near) {
       this.alertCause="hand";
       this.alertUntil = now + .44;
@@ -641,7 +665,7 @@ export class Flight {
     const observed=view && this.space.activity.find(p=>t-p.seen<.34 &&
       p.seen-p.since>=.16 && p.left>.005 && p.right<.995);
     const subject=cursor?.manual || cursor?.planned ? cursor : this.pursuit?.target || hand ||
-      (cursor && observed && !body ? observed : cursor) || interest || body?.face || observed;
+      (cursor && !cursor.directed && observed && !body ? observed : cursor) || interest || body?.face || observed;
     const look=this.estimate(subject,t) || idle;
     const aim=subject && view && fixation(look,plane,view,aspect);
 

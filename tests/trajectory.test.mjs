@@ -80,3 +80,16 @@ test("extrapolation is bounded and vanishes on an uncertain reacquisition",()=>{
   assert.equal(bodyEstimate({...fast,reliability:0},1.5,null,.18).x,fast.x);
   assert.ok(Math.abs(bodyEstimate(point,1.5,null,.18).x-.36)<1e-6);
 });
+
+test("late object and body detections share the nearest registered depth observation",()=>{
+  const history=new SensorHistory();
+  const frame=new Uint8Array(160*90*4);
+  const depth={reference:frame,width:4,height:1,data:Uint8Array.of(10,20,30,40),stamp:1};
+  history.push("depth",1,depth);
+  history.push("depth",1.12,{...depth,data:new Uint8Array(4),stamp:1.12});
+  const camera={between:()=>({x:.25,y:0,dx:40,dy:0})};
+  const result=history.depthFor(1.01,frame.slice(),camera);
+  assert.deepEqual([...result.data],[0,10,20,30]);
+  assert.equal(history.depthFor(1,frame,camera),depth);
+  assert.equal(history.depthFor(1.31,frame,camera),undefined);
+});

@@ -99,7 +99,12 @@ self.onmessage = async ({data: {bitmap, stamp, sequence, scanTiles}}) => {
         return {pose,head,bodyWidth:width,person:compactMask(mask)};
       }).filter(p=>p.head || p.pose);
     });
-    const detected=supplementHeads(observed,await boxes,bitmap.width,bitmap.height,5);
+    // Keep independent face evidence separate from the head inferred by pose.
+    const verified=new Set();
+    const detected=supplementHeads(observed,await boxes,bitmap.width,bitmap.height,5,verified);
+    detected.forEach(({head},i)=>{
+      if (head) head.detected=i>=observed.length || verified.has(i);
+    });
     const subjects=detected.slice(0,2);
     const positions=subjects.map(({pose,head,bodyWidth})=>({
       x:pose ? pose.face.x : (head.left+head.right)/2,

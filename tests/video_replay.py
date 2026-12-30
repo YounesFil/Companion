@@ -60,6 +60,8 @@ class Replay(Handler):
                         .replace("Camera on", "Public clip")
                         .replace("Allow video in your browser’s camera prompt.", "Loading public footage…"))
                 code += Path(__file__).with_suffix(".js").read_text(encoding="utf8")
+                if "local" in CLIPS:
+                    code = code.replace("const localReplay=false;", "const localReplay=true;")
                 if getattr(self.server, "profile", False):
                     code += Path(__file__).with_name("profile_replay.js").read_text(encoding="utf8")
             return self.reply(code.encode(), "text/javascript")
@@ -68,6 +70,12 @@ class Replay(Handler):
     def action(self, body):
         if self.path == "/metrics":
             body.pop("owner", None)
+            if hasattr(self.server, "frames") and "frames" in body:
+                rows = body["frames"]
+                if not isinstance(rows, list) or len(self.server.frames) + len(rows) > 4096:
+                    return self.result(400)
+                self.server.frames.extend(rows)
+                return self.result(200)
             if getattr(self.server, "profile", False) and "decisions" in body:
                 rows = body["decisions"]
                 if not isinstance(rows, list) or len(rows) > 8 or len(self.server.decisions)+len(rows) > 256:
@@ -88,11 +96,12 @@ class Replay(Handler):
 
 
 @contextmanager
-def server(port, old, gpu, shared=None, world=False, hybrid=False):
+def server(port, old, gpu, shared=None, world=False, hybrid=False, scene_depth=False):
+    hybrid = hybrid or scene_depth
     if not port:
         CACHE.mkdir(exist_ok=True)
     for source in CLIPS.values():
-        VIEWER[source] = "video/webm" if source.suffix == ".webm" else "video/mp4"
+        VIEWER[source] = "video/webm" if source.suffix.lower() == ".webm" else "video/mp4"
     with Workbench(port, Camera(chart_driver)) as host:
         host.source = CACHE/"d18" if old else WEB
         host.RequestHandlerClass = Replay
@@ -105,8 +114,8 @@ def server(port, old, gpu, shared=None, world=False, hybrid=False):
                 host.models[key] = factory
                 host.slots[key] = threading.Lock()
         if world or hybrid:
-            from companion.spatial import WorldStream, HybridStream
-            host.models["/temporal"] = HybridStream if hybrid else WorldStream
+            from companion.spatial import WorldStream, HybridStream, SceneStream
+            host.models["/temporal"] = SceneStream if scene_depth else HybridStream if hybrid else WorldStream
         if shared is not None:
             host.inference = shared.inference
             host.slots = shared.slots
@@ -152,11 +161,18 @@ if __name__ == "__main__":
     backend.add_argument("--world", action="store_true")
     backend.add_argument("--hybrid", action="store_true")
     parser.add_argument("--serve", type=int)
+    parser.add_argument("--video", type=Path, help="Use a local WebM or MP4 in interactive replay")
     parser.add_argument("--profile", choices=["pose", "render", "both", "depth", "objects", "full"],
                         nargs="+", help="One or more timing lanes, after clip names")
     parser.add_argument("--compare", action="store_true")
     parser.add_argument("clips", nargs="*")
     args = parser.parse_args()
+    if args.video:
+        if not args.serve or args.compare or args.clips:
+            parser.error("--video requires --serve without other clip names or --compare")
+        if args.video.suffix.lower() not in {".webm", ".mp4"} or not args.video.is_file():
+            parser.error("Expected an existing WebM or MP4 file")
+        CLIPS["local"] = args.video.resolve()
     if args.profile and (args.serve or args.compare or args.old):
         parser.error("Profiling requires command-line replay of the current build")
     cv2.setNumThreads(1)

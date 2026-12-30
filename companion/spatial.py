@@ -117,7 +117,8 @@ class WorldStream(Stream):
     def diagnostics(self):
         with self.lock:
             scene = self.model.world
-            return dict(scene.overview(), hybrid=self.model.transport, keyframe=scene.keyframe)
+            return dict(scene.overview(), hybrid=self.model.transport, keyframe=scene.keyframe,
+                        sceneRange=self.model.metric)
 
 
 class HybridStream(WorldStream):
@@ -137,3 +138,11 @@ class HybridStream(WorldStream):
     def close(self):
         super().close()
         self.model.refresh.shutdown(wait=True)
+
+
+class SceneHybrid(Hybrid):
+    metric = True
+
+
+class SceneStream(HybridStream):
+    factory = SceneHybrid

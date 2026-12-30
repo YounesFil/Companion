@@ -1,6 +1,7 @@
 import {associate,center,rangeFor,recover,consolidate} from "./tracks.js";
+import {depthAt} from "./spatial.js";
 import {contains} from "./layers.js";
-// All coordinates are unmirrored. Nearness is an ordinal per-frame cue.
+// All coordinates are unmirrored. Depth can be absent at uncovered image borders.
 // Geometry, object colour signatures and short-lived IDs survive between depth samples.
 const clamp = (x,a,b) => Math.max(a,Math.min(b,x));
 const inside = (p,b) => p.x>b.left && p.x<b.right && p.y>b.top && p.y<b.bottom;
@@ -41,7 +42,7 @@ export function foreground(depth, person, hands, head, plane=143) {
     const width=(r-l+1)/w, height=(b-t+1)/h;
     if (width<.035 || height<.07 || width>.52 || width*height>.32 ||
         n<.5*(r-l+1)*(b-t+1)) continue;
-    boxes.push({left:l/w,right:(r+1)/w,top:t/h,bottom:(b+1)/h,area:n,z:rangeFor(total/n,plane)});
+    boxes.push({left:l/w,right:(r+1)/w,top:t/h,bottom:(b+1)/h,area:n,z:rangeFor(total/n,plane,depth)});
   }
   return boxes.sort((a,b)=>b.area-a.area).slice(0,8);
 }
@@ -128,9 +129,8 @@ export class Space {
       const p=center(box);
       let z;
       if (depth && Math.abs(stamp-depth.stamp)<.18) {
-        const {width,height,data}=depth;
-        const value=data[Math.floor(p.y*height)*width+Math.floor(p.x*width)];
-        z=rangeFor(value,plane);
+        const value=depthAt(depth,p);
+        if (value!=null) z=rangeFor(value,plane,depth);
       }
       const reappeared=old && old.seen-old.since>=.3 && (!continuous || this.dormant.includes(old));
       const returned=reappeared ? stamp : old?.returned;

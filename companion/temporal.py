@@ -17,8 +17,12 @@ CHECKPOINTS = {
 }
 
 
-def verify():
-    for name, expected in CHECKPOINTS.items():
+METRIC_DIGEST = "3c28432b4e1f0d7bb31cad5151b6313b49457db5aa58d82e85bfb0f8b1311b33"
+
+
+def verify(metric=False):
+    checkpoints = {"sam.pt": CHECKPOINTS["sam.pt"], "metric.pt": METRIC_DIGEST} if metric else CHECKPOINTS
+    for name, expected in checkpoints.items():
         with (ROOT / name).open("rb") as file:
             if hashlib.file_digest(file, "sha256").hexdigest() != expected:
                 raise ValueError(f"Unexpected weights for {name}")
@@ -36,9 +40,35 @@ def fuse(depth, mask):
     return result
 
 
+class SceneRange:
+    """Use a single reference distance for one continuous camera view.
+
+    The model predicts distances but can have substantial scale bias.
+    Only ratios to the initial median are exposed to the renderer.
+    """
+
+    def __init__(self):
+        self.reference = None
+
+    def encode(self, distance):
+        valid = np.isfinite(distance) & (distance > 0)
+        if self.reference is None:
+            if valid.sum() < distance.size / 2:
+                raise ValueError("Insufficient valid scene depth")
+            self.reference = float(np.median(distance[valid]))
+        result = np.zeros(distance.shape, np.uint8)
+        # Same inverse projection as the virtual depth shader. Zero is
+        # reserved for unknown pixels, including uncovered image borders.
+        disparity = 143 + 185 * (self.reference / distance[valid] - 1)
+        result[valid] = np.clip(np.rint(disparity), 1, 255).astype(np.uint8)
+        return result
+
+
 class Temporal:
+    metric = False
+
     def __init__(self, side=512, depth_size=294):
-        verify()
+        verify(self.metric)
         sys.path.append(str(ROOT / "Lib/site-packages"))
         import torch
         if not torch.cuda.is_available():
@@ -65,10 +95,12 @@ class Temporal:
         self.video = VideoDepthAnything(
             encoder="vits", features=64, out_channels=[48, 96, 192, 384]
         )
-        self.video.load_state_dict(torch.load(ROOT / "video.pt", map_location="cpu", weights_only=True))
+        weights = ROOT / ("metric.pt" if self.metric else "video.pt")
+        self.video.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True))
         self.video.cuda().eval()
 
     def reset(self):
+        self.scale = SceneRange() if self.metric else None
         self.video.transform = None
         self.video.frame_id_list = []
         self.video.frame_cache_list = []
@@ -81,9 +113,12 @@ class Temporal:
 
     def depth(self, rgb):
         with self.torch.inference_mode():
-            inverse = self.video.infer_video_depth_one(rgb, input_size=self.depth_size)
+            prediction = self.video.infer_video_depth_one(rgb, input_size=self.depth_size)
         h, w = rgb.shape[:2]
-        return normalize_inverse(cv2.resize(inverse, (160, round(160*h/w)), interpolation=cv2.INTER_AREA))
+        small = cv2.resize(prediction, (160, round(160*h/w)), interpolation=cv2.INTER_AREA)
+        if self.metric:
+            return self.scale.encode(small)
+        return normalize_inverse(small)
 
     def segment(self, rgb, box=None, kind=None):
         """Box is normalized xyxy. Omit it to propagate a previous prompt."""

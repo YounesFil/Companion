@@ -77,6 +77,7 @@ export class Attention {
     this.handTracks=[];
     this.handsAt=-Infinity;
     this.peopleAt=now;
+    this.headSamples=[];
     this.people=new PersonTracks();
     this.crowd=new Crowd();
     this.bodyTime=-Infinity;
@@ -242,7 +243,8 @@ export class Attention {
     // A frame-spanning box has a center determined by cropping. Its
     // reappearance is weak evidence of an object returning to this place.
     const localized=p.right-p.left<.85 && p.bottom-p.top<.85;
-    this.interests.set(id,{id,kind,t,strength,trackStart:p.since,
+    const observed=same ? (old.observed ?? 0)+(t-old.t<=.35 ? t-old.t : 0) : 0;
+    this.interests.set(id,{id,kind,t,strength,observed,trackStart:p.since,
       returned:localized ? p.returned : undefined,reliability:p.reliability,vx:p.vx,vy:p.vy,z,
       x:blend(p.x,old?.x),y:blend(p.y,old?.y),hits:same ? old.hits+1 : 1,
       ...(body ? {body:{w:p.w,h:p.h},camera:p.camera,
@@ -268,9 +270,27 @@ export class Attention {
 
   observeBodies(boxes,t,camera) {
     if (t<=this.crowd.stamp) return;
-    const current=this.crowd.update(boxes,t,camera);
+    const tracks=this.crowd.update(boxes,t,camera);
+    // A box that runs off the top can be just an arm entering the image.
+    // Keep tracking it, but do not invent a head at a fraction of its height.
+    const current=[];
+    const faces=this.headSamples.findLast(sample=>sample.t<=t && t-sample.t<.35 &&
+      sample.points.length)?.points ?? [];
+    const inside=(q,p)=>Math.abs(q.x-p.x)<p.w/2 && q.y>=p.y-.18*p.h && q.y<p.y+.82*p.h;
+    for (const p of tracks) {
+      if (!p.clipped) {
+        current.push(p);
+        continue;
+      }
+      const matches=faces.filter(q=>inside(q,p));
+      if (matches.length!==1 || tracks.some(other=>other!==p && inside(matches[0],other))) continue;
+      const [face]=matches;
+      const view={...p,x:face.x,y:face.y,reliability:0,vx:0,vy:0};
+      current.push(view);
+    }
     if (current.length) this.bodyTime=t;
     if (t-this.bodyTime<.85) this.publishPeople(current,t);
+    for (const p of tracks) if (p.clipped) p.interest=this.interests.get(p.id);
   }
 
   missingPerson(id,t) {
@@ -287,6 +307,8 @@ export class Attention {
     if (pose?.owner!=null && !points.some(q=>q.owner===pose.owner)) {
       points.push({x:pose.face.x,y:pose.face.y,owner:pose.owner,start:pose.since});
     }
+    this.headSamples.push({t,points:points.filter(q=>people.some(h=>h.owner===q.owner && h.detected))});
+    this.headSamples=this.headSamples.filter(sample=>t-sample.t<.7);
     if (t-this.bodyTime<.85 && t-this.crowd.stamp<.35) {
       this.people.visible.clear();
       for (const q of points) {
@@ -296,7 +318,12 @@ export class Attention {
       }
       return;
     }
-    this.publishPeople(this.people.update(points,t,aspect,camera),t);
+    // When body scans are available, a lone tiled face or pose estimate
+    // can protect pixels but needs independent support for a social goal.
+    const checking=this.crowd.observations.some(s=>s.t<=t && t-s.t<.35);
+    const candidates=checking ? points.filter(q=>q.owner===pose?.owner &&
+      people.some(h=>h.owner===q.owner && h.detected)) : points;
+    this.publishPeople(this.people.update(candidates,t,aspect,camera),t);
   }
 
   publishPeople(current,t) {
@@ -397,9 +424,7 @@ export class Attention {
       this.offer("company",person.face,"company",.74,flight.sampleTime);
     }
     const hand = person?.hands.find(p => p.y < person.face.y + .1);
-    const close = person?.hands.some(p => !flight.supportingWrist(p,now) && !flight.space.separated(p,now) &&
-      Math.hypot((p.x-flight.x.p)*flight.aspect, p.y-flight.y.p+flight.projectedSize*.4) < .17
-    );
+    const close = Boolean(person && flight.closeWrist(now));
     const advice = this.advice;
     const hint = advice && now >= advice.time && now - advice.time < 2 ? advice.action : null;
     if (!hint) this.advice=null;

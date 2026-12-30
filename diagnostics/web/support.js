@@ -123,8 +123,13 @@ export function observePose(landmarks, mask, sampleBand=false) {
   const [a, b] = shoulders.sort((p, q) => p.x - q.x);
   const span = b.x - a.x;
   if (span > 1.2 || nose.y >= (a.y + b.y) / 2) return null;
-  const hands = WRISTS.map(i => landmarks[i])
-    .filter(p => quality(p) >= 0.65 && inFrame(p)).map(position);
+  const hands = WRISTS.filter(i=>quality(landmarks[i])>=.65 && inFrame(landmarks[i]))
+    .map(index=>{
+      const tips=[2,4,6].map(offset=>landmarks[index+offset]);
+      const wrist=position(landmarks[index]);
+      if (tips.every(q=>quality(q)>=.65 && inFrame(q))) wrist.tips=tips.map(position);
+      return wrist;
+    });
   // A side view foreshortens the shoulder line. Landmark z is approximately
   // in image-width units. Use it for body scale only, never for a foothold.
   if (span < 0.08) {

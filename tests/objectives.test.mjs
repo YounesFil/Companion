@@ -62,9 +62,11 @@ test("a visual request reserves a decision only while its track survives",()=>{
 
 test("a fresh accepted target survives a pause without reusing stale geometry",()=>{
   const {goals,m,f,p,options}=scene();
+  m.look=()=>{f.pointer={until:6}};
   goals.pauseUntil=5;
   assert.ok(goals.propose("inspect 1",options,3,4));
   assert.ok(goals.resolve(m,f,4).watching);
+  assert.equal(f.pointer.until,4.35);
   p.t=5.5;
   p.x=.6;
   assert.equal(goals.resolve(m,f,5.5).goal.x,.6);
@@ -76,6 +78,7 @@ test("watching needs no clear flight path and expires with the observation",()=>
   f.viewpoint=()=>assert.fail("watching requested a flight route");
   m.look=()=>{f.pointer={until:6}};
   assert.ok(goals.resolve(m,f,4).watching);
+  assert.equal(f.pointer.until,4.35);
   assert.ok(f.pointer.planned);
   assert.equal(f.pointer.until,4.35);
   assert.equal(goals.resolve(m,f,4.5),null);

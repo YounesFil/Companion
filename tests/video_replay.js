@@ -1,7 +1,10 @@
 // Appended only to the test server's stage module.
+const localReplay=false;
 const args=new URLSearchParams(location.search);
-const clips=["blocks","dog","johnny","vidyo","meeting","vidyo3","cups","coffee","juggle","foreman"];
-const clip=clips.includes(args.get("clip")) ? args.get("clip") : "johnny";
+const clips=localReplay ? ["local"] : ["blocks","dog","johnny","vidyo","meeting","vidyo3","cups","coffee","juggle","foreman"];
+const audit=benchAudit();
+const fallback=localReplay ? "local" : "johnny";
+const clip=audit ? "evaluation" : clips.includes(args.get("clip")) ? args.get("clip") : fallback;
 const bench=args.has("bench");
 const stats={samples:0,poses:0,candidates:0,accepted:0,draws:0,land:0,depart:0,
   planted:0,shoulder:0,desk:0,palm:0,hover:0,depth:0,hands:0,errors:0,inside:0,travel:0};
@@ -121,7 +124,7 @@ function measure(s,t) {
     timeline.fillRect(Math.floor(end-dt*50),0,Math.ceil(dt*50)+1,8);
     $("hint").textContent="First 19.8 s · "+stats.planted.toFixed(1)+" s perched · "+stats.depart+" departures";
   }
-  if (t-began<19.8) return;
+  if (audit ? audit.time<Number(args.get("end")) : t-began<19.8) return;
   done=true;
   const p95=a=>a.sort((a,b)=>a-b)[Math.floor(a.length*.95)] || 0;
   Object.assign(stats,{elapsed:t-began,pose95:p95(ages),frame95:p95(durations),fps:stats.draws/(t-began)});
@@ -131,7 +134,7 @@ function measure(s,t) {
   else $("hint").textContent="First 19.8 s · "+stats.planted+" s perched · "+(stats.longest || 0)+" s longest · "+(stats.approach||0)+" investigations";
 }
 if (bench) window.addEventListener("error",()=>{stats.errors++;});
-$("capture").querySelector("span").textContent="Play public clip";
+$("capture").querySelector("span").textContent=localReplay ? "Play local clip" : "Play public clip";
 $("choose").hidden=true;
 $("powerButton").hidden=bench;
 document.title="Companion · Public replay";
@@ -146,7 +149,7 @@ if (!bench || args.has("ui")) {
   timeline=strip.getContext("2d");
   const link=document.querySelector("header a");
   const select=document.createElement("select");
-  select.setAttribute("aria-label","Public test footage");
+  select.setAttribute("aria-label","Test footage");
   for (const id of clips) select.add(new Option(id,id,false,id===clip));
   select.onchange=()=>location.search="?clip="+select.value;
   link.before(select);
@@ -171,4 +174,27 @@ if (bench) {
   let seed=19;
   Math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
   setTimeout(()=>$("capture").click(),1200);
+}
+
+// Direct playback retains the decoded source timestamp, which captureStream
+// replaces with a new media clock. No camera or microphone is opened.
+function benchAudit() {
+  if (!args.has("bench") || !args.has("end")) return null;
+  const state={time:0,rows:[]};
+  BrowserFeed.prototype.start=async function() {
+    this.stop();
+    const key=this.revision;
+    sourceVideo=this.video;
+    sourceVideo.src="/evaluation";
+    sourceVideo.muted=true;
+    const read=(stamp,info)=>{
+      if (key!==this.revision || done) return;
+      state.time=info.mediaTime;
+      this.onFrame(sourceVideo,sourceVideo.videoWidth,sourceVideo.videoHeight,stamp,info.presentedFrames);
+      this.callback=sourceVideo.requestVideoFrameCallback(read);
+    };
+    this.callback=sourceVideo.requestVideoFrameCallback(read);
+    await sourceVideo.play();
+  };
+  return state;
 }

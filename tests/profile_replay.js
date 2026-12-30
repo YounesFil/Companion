@@ -56,6 +56,7 @@ function profileReplay(lane) {
   };
   return {
     sample(t,task) {
+      if (audit) recordFrame(t);
       const p=attention.interests.get(task?.id);
       const goal=task?.goal;
       const close=task?.arrived && task.moving && !task.suspended && p?.kind==="company" &&
@@ -89,6 +90,11 @@ function profileReplay(lane) {
       // Keep each aggregate message within the workbench request limit.
       for (let i=0;i<events.length;i+=8)
         await post("metrics",{decisions:events.slice(i,i+8)});
+      if (audit) {
+        const batch=args.has("grid") ? 1 : 6;
+        for (let i=0;i<audit.rows.length;i+=batch)
+          await post("metrics",{frames:audit.rows.slice(i,i+batch)});
+      }
       await post("metrics",this.report());
     },
     report() {
@@ -104,4 +110,42 @@ function profileReplay(lane) {
       return summary;
     },
   };
+}
+
+function recordFrame(t) {
+  const task=motion.pursuit;
+  const pose=t-motion.sampleTime<.2 && motion.pose;
+  const recent=t-attention.crowd.stamp<.32;
+  const signals=[
+    !!pose, !!pose?.hands?.length, senses.hands.length>0 && t-senses.handStamp<.135,
+    recent, recent && attention.crowd.tracks.some(p=>p.t===attention.crowd.stamp),
+    [...attention.interests.values()].some(p=>p.kind==="company" && t-p.t<.2),
+    motion.alertCause==="hand" && t<motion.alertUntil,
+    !!(task?.moving && !task.suspended && task.target?.kind==="company"),
+  ].reduce((bits,on,i)=>bits | (on ? 1<<i : 0),0);
+  const person=task?.moving && task.id.startsWith("person") ? task : null;
+  const p=attention.interests.get(person?.id);
+  const visible=p && !person.suspended && p.since===person.since;
+  const aim=visible ? motion.estimate(p,t) : null;
+  const goal=person?.goal;
+  const near=goal && Math.hypot((motion.x.p-goal.x)*aspect,motion.y.p-goal.y)<=.055 &&
+    Math.abs(motion.z.p-(goal.z ?? person.range))<.07;
+  const r=Math.round;
+  const row=[r(t*1000),r(audit.time*1000),person ? r(person.start*1000) : null,
+    aim ? r(aim.x*10000) : null,aim ? r(aim.y*10000) : null,
+    visible ? r((t-p.t)*1000) : null,Number(!!near),Number(!!person?.studied),
+    r(motion.x.p*10000),r(motion.y.p*10000),signals,task?.target?.kind ?? null];
+  if (args.has("grid") && audit.previous!==audit.time) {
+    audit.previous=audit.time;
+    const map=motion.depthView;
+    if (map) {
+      const grid=[];
+      for (let y=0;y<9;y++) for (let x=0;x<12;x++) {
+        const offset=Math.floor((y+.5)*map.height/9)*map.width;
+        grid.push(map.data[offset+Math.floor((x+.5)*map.width/12)]);
+      }
+      row.push(!!map.world?.sceneRange,grid,r(1000*(t-map.stamp)),motion.z.p);
+    }
+  }
+  audit.rows.push(row);
 }

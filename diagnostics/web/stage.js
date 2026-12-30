@@ -39,6 +39,7 @@ async function post(route, body = {}, keepalive = false) {
 
 const portrait = new Portrait((pose, stamp, person, head, heads, witness) => {
   if (!live) return;
+  ({pose,person,head,heads}=attention.crowd.portrait({pose,person,head,heads},stamp/1000));
   motion.observe(pose, stamp/1000, now(), head, person, heads, witness);
   if (heads && motion.sampleTime===stamp/1000) attention.observePeople(
     heads,stamp/1000,pose,aspect,senses.cameraAt(stamp/1000));
@@ -214,6 +215,7 @@ function interact(kind, point) {
 
 function resetMotion() {
   motion = new Flight(live);
+  motion.drawFeedback=live;
   $("cover").hidden=!live;
   motion.preference=$("perching").value;
   if (!attention) {
@@ -486,7 +488,8 @@ function showDecisions(t) {
   const current=[...attention.interests.values()].filter(p=>t-p.t<=.35);
   const task=motion.pursuit;
   const status=task ? [task.planned ? "Model" : "Local",task.id,
-    task.arrived ? "at viewpoint" : task.moving ? "in flight" : "watching"].join(" · ") : goals.reason;
+    task.suspended ? "reacquiring" : task.arrived && task.stableFrom!=null ? "at viewpoint" :
+      task.moving ? "in flight" : "watching"].join(" · ") : goals.reason;
   decisionTrace.firstChild.textContent=current.length+" current targets · "+status;
 }
 // Draw current observations separately so the model never sees diagnostic labels.
@@ -579,7 +582,9 @@ function animate(ms) {
     if (decisionTrace) showDecisions(t);
     nextChoice = t+(live ? .075 : .11);
   }
+  if (live) attention.goals.follow(attention,motion,t);
   const state = motion.step(t,dt,aspect);
+  if (live) attention.goals.observe(attention,motion,t);
   state.energy=attention.energy;
   state.curiosity=attention.curiosity;
   if (attention.restUntil > t && state.landed && state.mood === "curious") state.mood = "sleepy";

@@ -22,7 +22,7 @@ export function depthAt(map,p) {
 export function fixation(target,plane,map,aspect) {
   const depth=depthAt(map,target);
   if (depth==null || !Number.isFinite(plane)) return null;
-  const z=rangeFor(depth,plane);
+  const z=rangeFor(depth,plane,map);
   return {...unproject({...target,z},aspect),range:z,u:target.x,v:target.y};
 }
 
@@ -147,7 +147,7 @@ export const bodyHeight=.095;
 export function supportRange(map,p) {
   const value=p.kind==="desk" && Number.isFinite(p.depth) ? p.depth*255 :
     depthAt(map,{x:p.x,y:p.y+(p.kind==="shoulder" ? .035 : .01)});
-  return value==null ? null : rangeFor(value,plane);
+  return value==null ? null : rangeFor(value,plane,map);
 }
 
 export function turnToward(current,desired,dt) {
@@ -181,7 +181,7 @@ export function advanceFlight(body,goal,aspect,rate,dt,settle) {
 // Find a visible receiver below the soles at the same camera range. A
 // positive disparity gradient and a wide, nearly planar patch are required.
 export function receiverBelow(map,p,penetration=false) {
-  if (!map || p.z<.71 || p.z>1.38) return null;
+  if (!map || (!map.world?.sceneRange && (p.z<.71 || p.z>1.38))) return null;
   const {width:w,height:h,data}=map;
   const x=Math.floor(p.x*w),d=plane+185*(1/p.z-1);
   if (x<6 || x>=w-6) return null;

@@ -1,6 +1,65 @@
 // Evaluate persistent inspection goals independently of rendering. A pending
 // interest can survive a pause, but only a current observation permits flight.
 const distance=(f,p)=>Math.hypot((f.x.p-p.x)*f.aspect,f.y.p-p.y);
+// A person box may show a back or a profile. Only face tracks require a face.
+const subject=p=>p.body ? "person" : p.kind;
+
+// Count observed time, never the time a track spent missing. A recent
+// attempt returns the subject to the back of the queue.
+function waitingTime(m,p) {
+  const prior=m.experience.get(p.id);
+  const start=prior?.since===p.since ? prior.t : p.since;
+  return Math.max(0,Math.min(p.observed ?? p.t-p.since,p.t-start));
+}
+
+// A moving subject may leave the frame before an approach can finish.
+// Compare the available observation window with the damped flight response
+// and the time needed to observe. Do not steer toward a long extrapolation.
+export function canInspect(p,cost) {
+  if (cost<.13 || cost>1.1 || p.kind==="movement") return false;
+  if (!p.body || !p.reliability) return true;
+  const rate=Math.min(10,2.25/cost);
+  const horizon=(p.motion>.35 ? .22 : .36)+3/rate+.5;
+  const x=p.x+p.vx*p.reliability*horizon;
+  const y=p.y+p.vy*p.reliability*horizon;
+  return x>=0 && x<=1 && y>=0 && y<=1;
+}
+
+function attend(m,f,p,t) {
+  m.look(f,p.body ? f.estimate(p,t) : p,t);
+  f.pointer.directed=true;
+  f.pointer.until=Math.min(f.pointer.until,p.t+.35);
+}
+
+function resolved(m,p,aspect) {
+  const prior=m.experience.get(p.id);
+  if (!prior?.point || prior.since!==p.since || prior.reason!=="satisfied") return false;
+  return Math.hypot((p.x-prior.point.x)*aspect,p.y-prior.point.y)<=.16;
+}
+
+const social=p=>p.kind==="company" || p.kind==="hand";
+
+// Share inspection time across motivations, independently of how many boxes
+// each detector emits. Only charge time spent actively following a subject.
+// Limit outstanding service to one trip so a long empty scene creates no debt.
+class AttentionBudget {
+  balance=0;
+
+  sample(m,t) {
+    const trip=m.inquiry;
+    const dt=t-(this.last ?? t);
+    this.last=t;
+    if (!trip?.moving || trip.suspended || !trip.target || dt<=0 || dt>.35) return;
+    const weight=social(trip.target) ? 1/(1+m.trust+m.habits.summon) :
+      -1/(1+m.curiosity+m.habits.fly+m.habits.chase);
+    this.balance=Math.max(-6,Math.min(6,this.balance+dt*weight));
+  }
+
+  due(p) {
+    return this.balance===0 || social(p)===(this.balance<0);
+  }
+}
+
 const manual=(f,t)=>f.pointer?.manual && f.pointer.until>t;
 
 // Preserve only current numeric observations while the three frames are
@@ -27,7 +86,7 @@ export function candidateViews(options,frames,f,t) {
     const p=frames[2].targets.get(id);
     const q=f.viewpoint(p.source ?? p,t);
     const travel=q && distance(f,q);
-    const allowed=q && travel>=.13 && travel<=1.1;
+    const allowed=q && canInspect(p.source ?? p,travel);
     const separation=allowed ? Math.hypot((q.x-p.x)*f.aspect,q.y-p.y) : null;
     return [...history,units(distance(f,p)),allowed ? units(separation) : -1];
   });
@@ -36,6 +95,7 @@ export function candidateViews(options,frames,f,t) {
 export class Goals {
   constructor(start) {
     this.start=start;
+    this.budget=new AttentionBudget();
     this.pending=null;
     this.reasons=new Map();
     this.pauseUntil=start;
@@ -66,6 +126,7 @@ export class Goals {
     if (t-p.t>.35) return {reason:"stale"};
     if (p.kind==="company" && f.contact==="shoulder" && p.motion<.08)
       return {reason:"nearby"};
+    if (resolved(m,p,f.aspect)) return {reason:"satisfied"};
     const memory=m.experience.get(p.id);
     const age=t-p.returned;
     const moved=memory?.point && Math.hypot((p.x-memory.point.x)*f.aspect,p.y-memory.point.y)>.16;
@@ -76,28 +137,28 @@ export class Goals {
     const goal=f.viewpoint(p,t);
     if (!goal) return {reason:"blocked"};
     const cost=distance(f,goal);
-    const social=p.kind==="company" || p.kind==="hand";
-    const affinity=social ? m.trust+m.habits.summon : m.habits.chase+m.habits.fly;
+    const interpersonal=social(p);
+    const affinity=interpersonal ? m.trust+m.habits.summon : m.habits.chase+m.habits.fly;
     // A lost view leaves an unresolved interest. Renew it after fresh
     // confirmation without penalizing it like a completed inspection.
     const interrupted=memory?.reason==="lost" && !memory.reward;
     const familiarity=memory ? Math.exp(-(t-memory.t)/(interrupted ? 2 : 17))*
       (moved ? .1 : interrupted ? .25 : memory.reward ? .7 : 1) : 0;
     const cue=m.advice?.action;
-    const encouraged=(cue==="explore" && !social) || (cue==="approach" && social);
+    const encouraged=(cue==="explore" && !interpersonal) || (cue==="approach" && interpersonal);
     const continuity=this.pending?.id===p.id && this.pending.since===p.since;
     // Sustained, unexamined evidence accumulates value while the glider
     // rests. Familiar targets regain value only after a change of context.
     const observed=Math.min(1,(p.t-p.since)/4);
     const unanswered=memory && !moved ? 0 : observed;
     const motives={
-      attention:unanswered*m.curiosity*(social ? .55 : .24),
+      attention:unanswered*m.curiosity*(interpersonal ? .55 : .24),
       curiosity:m.curiosity*(.48+.32*p.motion),
       affinity:.32*affinity,
       movement:.32*p.motion,
       recovery:confirmed ? (.28+.3*Number(interrupted))*(1-age/2) : 0,
       commitment:continuity ? .14 : 0,
-      context:(encouraged ? .22 : 0)+m.bias(social ? "approach" : "explore",t),
+      context:(encouraged ? .22 : 0)+m.bias(interpersonal ? "approach" : "explore",t),
       effort:-.34*cost-.3*(1-m.energy),
       familiarity:-familiarity,
     };
@@ -107,21 +168,23 @@ export class Goals {
 
   // A request-local index prevents the model from inventing a track or
   // issuing a command. Keep the identity and generation in this scene only.
-  options(m,t,exclude) {
+  options(m,t,exclude,aspect=1) {
     const percent=x=>Math.round(Math.min(1,Math.max(0,x))*100);
-    const tracks=[...m.interests.values()].filter(p=>p.id!==exclude &&
-      t-p.t<=.35 && p.hits>=3 && p.kind!=="detail");
+    let tracks=[...m.interests.values()].filter(p=>p.id!==exclude &&
+      t-p.t<=.35 && p.hits>=3 && p.kind!=="detail" && p.kind!=="movement" && !resolved(m,p,aspect));
+    const due=tracks.filter(p=>this.budget.due(p));
+    if (due.length) tracks=due;
     // Review least recently submitted tracks first. The six-slot protocol
     // must not permanently exclude later arrivals in a crowded scene.
     const last=p=>{
       const review=this.reviewed.get(p.id);
       return review && review.since===p.since ? review.stamp : -Infinity;
     };
-    if (tracks.length>6) tracks.sort((a,b)=>last(a)-last(b));
+    if (tracks.length>6) tracks.sort((a,b)=>last(a)-last(b) || waitingTime(m,b)-waitingTime(m,a));
     return tracks.slice(0,6).map(p=>{
       const last=m.experience.get(p.id);
       const outcome=last?.since===p.since ? last.reason : "new";
-      const row=[p.kind,percent(p.x),percent(p.y),Math.min(100,Math.round(10*(t-p.since))),
+      const row=[subject(p),percent(p.x),percent(p.y),Math.min(100,Math.round(10*(t-p.since))),
         percent(p.motion),outcome];
       return {id:p.id,since:p.since,row};
     });
@@ -138,7 +201,7 @@ export class Goals {
       this.trace?.("invalidated",this.proposal.id);
       this.proposal=null;
     }
-    return this.options(m,t,m.inquiry?.id);
+    return this.options(m,t,m.inquiry?.id,f.aspect);
   }
 
   request(m,stamp,options) {
@@ -150,8 +213,7 @@ export class Goals {
     return this.question={stamp,options};
   }
 
-  // A pending visual question reserves only the next inspection decision.
-  // It must never freeze an ongoing trip, evade a command or stall tracking.
+  // Diagnostics only. Review runs concurrently with local selection.
   awaiting(m,t,id) {
     const q=this.question;
     return q && t-q.stamp<2.2 && q.options.some(o=>{
@@ -178,7 +240,7 @@ export class Goals {
     if (!plan) return null;
     const p=m.interests.get(plan.id);
     const invalid=!p ? "missing" : p.since!==plan.since ? "replaced" :
-      p.kind!==plan.row[0] ? "relabeled" : t-plan.accepted>6 ? "expired" :
+      subject(p)!==plan.row[0] ? "relabeled" : t-plan.accepted>6 ? "expired" :
       t-p.t>.35 || p.t<plan.stamp ? "stale" :
       m.experience.get(plan.id)?.t>=plan.stamp ? "handled" : null;
     if (invalid) {
@@ -194,7 +256,7 @@ export class Goals {
       return null;
     }
     const cost=goal ? distance(f,goal) : 0;
-    if (plan.action==="watch" || cost<.13 || cost>1.1) {
+    if (plan.action==="watch" || !canInspect(p,cost)) {
       if (plan.began==null) this.trace?.("observe",p.id,plan.action==="watch" ? "choice" : "distance");
       plan.began ??= t;
       if (t-plan.began>1.6) {
@@ -202,13 +264,13 @@ export class Goals {
         this.proposal=null;
         return null;
       }
-      m.look(f,p,t);
+      attend(m,f,p,t);
       f.pointer.planned=true;
-      f.pointer.until=Math.min(f.pointer.until,p.t+.35);
       this.reason="visual observation";
       return {watching:true};
     }
     if (t<this.pauseUntil || (f.landed && t-f.touchTime<2)) {
+      attend(m,f,p,t);
       this.reason="pending inspection";
       return {watching:true};
     }
@@ -225,31 +287,27 @@ export class Goals {
     }
     const proposed=this.resolve(m,f,t);
     if (proposed) return proposed;
-    const waitingForReview=this.awaiting(m,t);
     let best=null;
     const threshold=.83+.25*Number(f.landed);
     for (const p of m.interests.values()) {
-      if (waitingForReview && this.awaiting(m,t,p.id)) {
-        this.reasons.set(p.id,{reason:"awaiting review"});
-        continue;
-      }
       const choice=this.evaluate(m,f,p,t);
       this.reasons.set(p.id,choice);
       if (!choice.goal) continue;
       if (choice.utility<=threshold) choice.reason="score";
       else {
-        const reachable=choice.cost>=.13 && choice.cost<=1.1;
-        // Keep gaze-only candidates from monopolizing the travel queue.
-        if (!best || (reachable && !best.reachable) ||
-            (reachable===best.reachable && choice.utility>best.choice.utility))
-          best={p,choice,reachable};
+        // Salient motion can direct the eyes without claiming a flight
+        // route. Among eligible subjects, serve sustained unanswered tracks
+        // before a new flash of motion. Utility breaks equal evidence ties.
+        const reachable=canInspect(p,choice.cost);
+        const waited=reachable && p.kind!=="detail" ? waitingTime(m,p) : 0;
+        const due=reachable && this.budget.due(p);
+        if (!best || (reachable && !best.reachable) || (due && !best.due) ||
+            (reachable===best.reachable && due===best.due && (waited>best.waited ||
+              (waited===best.waited && choice.utility>best.choice.utility))))
+          best={p,choice,reachable,waited,due};
       }
     }
     if (!best) {
-      if (waitingForReview) {
-        this.reason="awaiting review";
-        return {watching:true};
-      }
       this.reason="no candidate";
       if (this.pending && t-this.pending.last>.55) this.pending=null;
       return null;
@@ -265,17 +323,17 @@ export class Goals {
       (choice.motives.recovery>0 && choice.utility>threshold+.2);
     const waiting=t<this.start+1.3 || t<this.pauseUntil ||
       (t<m.nextInquiry && !urgent) || (f.landed && t-f.touchTime<2);
-    if (!waiting && (choice.cost<.13 || choice.cost>1.1) && t-this.pending.first>1.5) {
+    if (!waiting && !best.reachable && t-this.pending.first>1.5) {
       // Looking from here can resolve an interest without a takeoff.
       this.remember(m,p.id,t,"observed",true);
       choice.reason="observed";
       this.pending=null;
       return null;
     }
-    if (waiting || choice.cost<.13 || choice.cost>1.1) {
-      choice.reason=waiting ? "watching" : "distance";
+    if (waiting || !best.reachable) {
+      choice.reason=waiting || p.kind==="movement" ? "watching" : "distance";
       this.reason=choice.reason;
-      m.look(f,p,t);
+      attend(m,f,p,t);
       m.express("Interested","Watching "+p.kind,"Something caught my eye.");
       return {watching:true};
     }
@@ -295,11 +353,14 @@ export class Goals {
     this.trace?.("finish",task.id,reason);
     this.reason="reconsidering";
     this.reasons.set(task.id,{reason});
-    this.remember(m,task.id,t,reason,Boolean(task.arrived));
-    this.pauseUntil=t+(task.arrived ? 2.5 : task.moving ? 1.25 : .45);
+    // A momentary arrival is not evidence of a completed interaction.
+    const completed=Boolean(task.studied);
+    const current=m.interests.get(task.id);
+    if (!current || current.since===task.since) this.remember(m,task.id,t,reason,completed);
+    this.pauseUntil=t+(completed ? 2.5 : task.moving ? 1.25 : .45);
     m.nextInquiry=this.pauseUntil+2*(1-m.curiosity)+m.random();
     if (!task.moving) m.nextInquiry=this.pauseUntil;
-    if (task.arrived) m.curiosity*=.56;
+    if (completed) m.curiosity*=.56;
     m.inquiry=f.pursuit=null;
     if (task.moving) f.hover={x:f.x.p,y:f.y.p};
     return false;
@@ -313,10 +374,10 @@ export class Goals {
     const floor=Math.max(.95,(incumbent.utility ?? .75)+margin);
     let best=null;
     for (const p of m.interests.values()) {
-      if (p.id===task.id) continue;
+      if (p.id===task.id || p.kind==="movement") continue;
       const choice=this.evaluate(m,f,p,t);
       this.reasons.set(p.id,choice);
-      if (!choice.goal || choice.cost<.13 || choice.cost>1.1) continue;
+      if (!choice.goal || !canInspect(p,choice.cost)) continue;
       if (choice.utility<=floor) {
         choice.reason="commitment";
         continue;
@@ -339,7 +400,6 @@ export class Goals {
     this.trace?.(planned ? "planned" : "local",p.id);
     m.advice=null;
     f.pursuit=m.inquiry={planned,id:p.id,since:p.since,start:t,target:p,goal,until:t+6,
-      review:planned ? null : this.question,
       range:1+.14*m.random(),dwell:.7+m.curiosity*1.4};
     m.express("Interested","Watching "+p.kind,"Something caught my eye.");
     return true;
@@ -379,13 +439,61 @@ export class Goals {
     return true;
   }
 
+  // Follow the same relative viewpoint at draw rate. The slower planner
+  // remains responsible for selecting another route or another subject.
+  follow(m,f,t) {
+    const task=m.inquiry;
+    if (!task?.moving || task.suspended || f.pursuit!==task || !task.anchor) return;
+    const p=m.interests.get(task.id);
+    if (!p?.body || p.since!==task.since || t-p.t>=.2) return;
+    const anchor=f.estimate(p,t);
+    task.goal.x+=anchor.x-task.anchor.x;
+    task.goal.y+=anchor.y-task.anchor.y;
+    task.anchor=anchor;
+    task.target=p;
+  }
+
+  observe(m,f,t) {
+    const task=m.inquiry;
+    if (!task?.moving || task.suspended || f.pursuit!==task) return;
+    const p=m.interests.get(task.id);
+    if (!p || p.since!==task.since || p.t>t || t-p.t>=.2) {
+      task.stableFrom=null;
+      return;
+    }
+    const atView=Math.abs(f.z.p-(task.goal.z ?? task.range))<.07 &&
+      distance(f,task.goal)<.055;
+    if (!atView || t-task.lastView>.2) task.stableFrom=null;
+    if (!atView) return;
+    task.stableFrom ??= t;
+    task.lastView=t;
+    if (!task.arrived && t-task.stableFrom>=.1) {
+      task.arrived=t;
+      task.observeUntil ??= t+task.dwell;
+      task.until=Math.max(task.until,task.observeUntil);
+      this.trace?.("arrival",task.id);
+      m.express("Interested","Studying "+p.kind,"What will it do?");
+    }
+    if (!task.studied && task.arrived && t-task.stableFrom>=.5) {
+      task.studied=true;
+      this.trace?.("held",task.id);
+    }
+  }
+
   update(m,f,t,resting) {
+    this.budget.sample(m,t);
     const task=m.inquiry;
     if (!task) {
       if (this.deferred && this.recover(m,f,t,resting)) return true;
       const choice=this.select(m,f,t,resting);
       if (!choice || choice.watching) return Boolean(choice);
       return this.startInquiry(m,f,t,choice);
+    }
+    // A concurrent review can select a trip that has already launched.
+    // Consume that result without reserving a second trip to the same track.
+    if (task.moving && this.proposal?.id===task.id && this.proposal.since===task.since) {
+      this.trace?.("overlap",task.id,this.proposal.action);
+      this.proposal=null;
     }
     this.reason="other goal";
     this.reasons.set(task.id,{reason:"engaged"});
@@ -406,19 +514,19 @@ export class Goals {
       task.arrived=null;
       task.scanned=false;
     }
-    // Gaze is tentative until takeoff. Only the review already in progress
-    // when we chose this gaze can delay it. Later requests cannot extend it.
+    // An answer may redirect a tentative gaze. Once airborne the reviewer
+    // plans the next trip without changing the current route.
     if (!task.planned && !task.moving) {
-      if (task.review && task.review===this.question && this.awaiting(m,t)) {
-        this.reason="awaiting review";
-        return true;
-      }
-      task.review=null;
       if (this.proposal?.action==="inspect") {
         const choice=this.resolve(m,f,t);
         if (choice?.planned) {
-          this.trace?.("redirect",task.id,choice.p.id);
-          return this.startInquiry(m,f,t,choice);
+          if (choice.p.id===task.id && choice.p.since===task.since) {
+            this.trace?.("confirmed",task.id);
+            task.planned=true;
+          } else {
+            this.trace?.("redirect",task.id,choice.p.id);
+            return this.startInquiry(m,f,t,choice);
+          }
         }
         if (choice?.watching) return true;
       }
@@ -442,7 +550,7 @@ export class Goals {
     task.target=p;
     task.anchor=anchor;
     // Acquire a stable view before starting a second inspection angle.
-    if (task.arrived && t-task.arrived>.32 && !task.scanned && t-p.t<.25 &&
+    if (task.studied && task.arrived && t-task.arrived>.32 && !task.scanned && t-p.t<.25 &&
         (!anchor || (task.stableFrom!=null && t-task.stableFrom>=.7))) {
       task.scanned=true;
       task.inspection=f.nextView(task.anchor ?? p,t,goal,m.curiosity);
@@ -457,15 +565,8 @@ export class Goals {
       this.trace?.("launch",task.id);
       m.express("Curious","Investigating "+p.kind,"A closer look.");
     }
-    const atView=task.moving && t-p.t<.4 && Math.abs(f.z.p-(task.goal.z ?? task.range))<.07 &&
-      distance(f,task.goal)<.055;
-    task.stableFrom=atView ? task.stableFrom ?? t : null;
-    if (!task.arrived && atView && t-task.stableFrom>=.1) {
-      task.arrived=t;
-      this.trace?.("arrival",task.id);
-      m.express("Interested","Studying "+p.kind,"What will it do?");
-    }
-    if (task.arrived && t-task.arrived>task.dwell) return this.finish(m,f,task,t,"satisfied");
+    if (!f.drawFeedback) this.observe(m,f,t);
+    if (task.studied && t>=task.observeUntil) return this.finish(m,f,task,t,"satisfied");
     return true;
   }
 }

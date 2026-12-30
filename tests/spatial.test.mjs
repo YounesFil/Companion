@@ -123,3 +123,24 @@ test("camera translation respects the independent depth and video resolutions",(
   assert.equal(result.reference[(160*33+20)*4],100);
   assert.equal(result.data[160*44+20],201);
 });
+
+test("scene depth keeps distant fixation, approach and projected size consistent",()=>{
+  const f=new Flight(true),depth=map(),point={x:.4,y:.4};
+  depth.world={sceneRange:true};
+  depth.data.fill(50);
+  f.registerFrame(depth,null,.1);
+  const gaze=fixation(point,plane,depth,aspect);
+  const goal=f.viewpoint(point,.1);
+  close(gaze.range,185/92);
+  close(goal.z,gaze.range);
+  f.z.p=goal.z;
+  close(f.projectedSize,bodyHeight/goal.z);
+  f.registerFrame(depth,null,.6);
+  assert.equal(f.depthView,null);
+  close(f.viewpoint({...point,z:goal.z},.6).z,goal.z);
+  depth.data.fill(0);
+  assert.equal(fixation(point,plane,depth,aspect),null);
+  depth.data.fill(50);
+  delete depth.world;
+  close(fixation(point,plane,depth,aspect).range,1/.72);
+});

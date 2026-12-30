@@ -308,4 +308,33 @@ Add `?measure=1&tracks=1` to the page URL to inspect face boxes and hand centers
 
 In temporal and spatial modes, starting video first sends an authenticated request to the local server. It loads the model instances that will process the video and runs depth and segmentation once on generated noise. It resets this temporal state before a real view. The camera stays closed during preparation. **Cancel** prevents capture. **Start now** skips the wait. Model loading can continue in both cases. The first load can exceed a minute. The first usable depth result still depends on frame delivery and the inference deadline.
 
-A proposed view uses projected image separation. The physical distance remains unknown. Missing history stays blank. A route that was feasible during review can become invalid before flight. The controller rechecks identity and clearance. The model can evaluate another candidate during an investigation, but it cannot preempt the current flight. A model trip counts a launched investigation. Arrival means the controller reached its own viewpoint estimate. Neither counter establishes that the subject was identified correctly.
+A proposed view uses projected image separation. The physical distance remains unknown. Missing history stays blank. A route that was feasible during review can become invalid before flight. The controller rechecks identity and clearance. The model can evaluate another candidate during an investigation, but it cannot preempt the current flight. The model trip counter includes accepted investigations that can still be interrupted before takeoff.
+
+### Reading the decision trace
+
+Add `?decisions=1` to show the last five events. A subject can appear in multiple requests. Track IDs expire within a scene and cannot identify a person across sessions.
+
+- `submitted` marks an option sent to visual review. The local controller can act while the request is outstanding. Body detections are presented as people, face detections as faces.
+- `local` and `planned` start an investigation. A timely answer can confirm a tentative choice or redirect it before `launch`. A matching answer during flight is consumed without scheduling a duplicate visit.
+- `arrival` means the controller reached its estimated viewpoint. `held` requires half a second of continuous proximity with fresh evidence. A temporary loss breaks that interval. A late arrival can use its observation window once. These events cannot verify the real subject’s identity or physical distance.
+- `yield-hand` releases the flight controller. A single replan requires fresh evidence and clearance. `finish` includes the reason the investigation ended.
+
+The controller divides inspection time between social subjects and other features. Time spent following a target affects which group gets the next review. The other group remains available when there are no eligible candidates in the preferred group. Local selection checks motivation and reachability, then considers how long a track has gone unanswered. Motion without an associated subject can direct a glance. These scheduling rules are programmed. The reviewer supplies visual choices and the flight controller checks each route.
+
+### Optional scene depth
+
+Complete the [spatial setup](#spatial-preview) first. This mode uses the same local hybrid pipeline with [Metric Video Depth Anything Small](https://huggingface.co/depth-anything/Metric-Video-Depth-Anything-Small) in place of the relative checkpoint. The additional download is 116,444,063 bytes. Keep the upstream Apache 2.0 license with the model. Review the [depth evaluation](docs/geometry.md) before choosing this mode.
+
+```powershell
+$base = 'https://huggingface.co/depth-anything/Metric-Video-Depth-Anything-Small/resolve'
+$revision = '273d090f2ce17df50c2872d82c8322c45da5b4dd'
+$file = '..\.venv\temporal\metric.pt'
+Invoke-WebRequest "$base/$revision/metric_video_depth_anything_vits.pth" -OutFile $file
+if ((Get-FileHash $file -Algorithm SHA256).Hash -ne '3c28432b4e1f0d7bb31cad5151b6313b49457db5aa58d82e85bfb0f8b1311b33') {
+    throw 'Unexpected metric checkpoint'
+}
+$env:OMP_NUM_THREADS = '4'
+..\.venv\Scripts\python.exe -B -m diagnostics.workbench --scene-depth --port 8768 --open
+```
+
+The server checks the hash again at initialization. The interface still reports Hybrid. Switching back to `--hybrid` selects the original relative model. Stop capture and shut down the previous server before switching.

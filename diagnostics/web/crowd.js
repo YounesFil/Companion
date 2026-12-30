@@ -40,7 +40,7 @@ export function assignment(costs,limit) {
 
 function detection(box) {
   const w=box.right-box.left,h=box.bottom-box.top;
-  return {w,h,x:(box.left+box.right)/2,y:box.top+.18*h,
+  return {w,h,x:(box.left+box.right)/2,y:box.top+.18*h,clipped:box.clipped || box.top===0,
     z:box.z,appearance:box.appearance,confidence:box.confidence};
 }
 
@@ -65,6 +65,7 @@ function residual(p,q,t,camera) {
 // continue a recent trajectory, but cannot initiate or revive a visit.
 export class Crowd {
   tracks=[];
+  observations=[];
   next=1;
   stamp=-Infinity;
 
@@ -74,6 +75,11 @@ export class Crowd {
 
   update(boxes,t,camera) {
     if (t<=this.stamp) return [];
+    // Retain the raw proposals, including weak detections that cannot
+    // initiate a track. A missing track alone says little about visibility.
+    this.observations.push({t,boxes:boxes.map(({left,right,top,bottom})=>
+      ({left,right,top,bottom}))});
+    if (this.observations.length>3) this.observations.shift();
     const previousStamp=this.stamp;
     this.stamp=t;
     const live=this.tracks.filter(p=>t-p.t<.85);
@@ -101,5 +107,24 @@ export class Crowd {
     }
     this.tracks=[...current,...live.filter(p=>!seen.has(p))].slice(0,36);
     return current.filter(p=>p.hits>=2);
+  }
+
+  // Keep a single detector's face as an occlusion boundary. A full pose
+  // also supplies collision events, so check it against recent body scans.
+  portrait(sample,t) {
+    const scans=this.observations.filter(s=>s.t<=t && t-s.t<=.35);
+    if (scans.length<2) return sample;
+    const {head,heads,pose}=sample;
+    const supported=(box,nose)=>{
+      if (box?.detected) return true;
+      const x=nose?.x ?? (box.left+box.right)/2;
+      const y=nose?.y ?? (box.top+box.bottom)/2;
+      return scans.some(s=>s.boxes.some(b=>
+        x>=b.left && x<=b.right && y>=b.top && y<=b.bottom));
+    };
+    const visible=heads?.filter(h=>supported(h,h.owner===pose?.owner ? pose?.face : null));
+    if ((head || pose) && !supported(head,pose?.face))
+      return {pose:null,head:null,person:null,heads:visible};
+    return {...sample,heads:visible};
   }
 }

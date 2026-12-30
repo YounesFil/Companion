@@ -110,3 +110,97 @@ test("a manual command discards an interrupted inspection",()=>{
   assert.equal(m.goals.deferred,null);
   assert.equal(f.pursuit,null);
 });
+test("a pose hypothesis cannot manufacture a face, mask and wrist after independent misses",()=>{
+  const c=new Crowd();
+  const head={owner:1,left:.2,right:.4,top:.25,bottom:.4};
+  const second={...head,owner:2,left:.65,right:.85,detected:true};
+  const frame={head,heads:[head,second],person:{},pose:{owner:1,face:{x:.3,y:.32},hands:[{}]}};
+  c.update([],1);
+  assert.equal(c.portrait(frame,1.05),frame);
+  c.update([box(.8)],1.1);
+  assert.deepEqual(c.portrait(frame,1.12),{head:null,pose:null,person:null,heads:[second]});
+  assert.equal(c.portrait(frame,1.05),frame);
+  assert.equal(c.portrait(frame,2),frame);
+  c.update([box(.3,.25)],1.2);
+  assert.equal(c.portrait(frame,1.25).pose,frame.pose);
+});
+
+test("independent face evidence preserves a close portrait without a body box",()=>{
+  const c=new Crowd();
+  c.update([],1);
+  c.update([],1.1);
+  const head={detected:true,left:.1,right:.9,top:0,bottom:.9};
+  assert.equal(c.portrait({head,heads:[head]},1.15).head,head);
+});
+
+test("a cropped limb can maintain a body track without supplying an invented head",()=>{
+  const m=new Attention(0);
+  const cropped={...box(.4),top:0};
+  for (const t of [1,1.1,1.2]) m.observeBodies([cropped],t);
+  assert.equal(m.crowd.tracks.length,1);
+  assert.equal(m.interests.size,0);
+  m.observePeople([{owner:1,detected:true,left:.35,right:.45,top:.05,bottom:.3}],1.23,null);
+  m.observeBodies([cropped],1.31);
+  assert.ok(m.interests.has("personB1"));
+  m.observeBodies([cropped],1.8);
+  assert.equal(m.interests.size,0);
+});
+
+test("an independent face alone cannot start a social goal against negative body evidence",()=>{
+  const m=new Attention(0);
+  const head={owner:9,left:.2,right:.4,top:.1,bottom:.3,detected:true};
+  m.observeBodies([],1);
+  m.observeBodies([],1.1);
+  m.observePeople([head],1.15,null);
+  assert.equal(m.interests.size,0);
+  m.observePeople([head],1.2,{owner:9,face:{x:.3,y:.2}});
+  assert.equal(m.interests.size,1);
+  m.resetScene(2,true);
+  assert.equal(m.crowd.observations.length,0);
+  assert.equal(m.headSamples.length,0);
+});
+
+test("visible fingertips extend the collision volume beyond the wrist",()=>{
+  const f=new Flight(true);
+  f.aspect=1;
+  f.scale=.1;
+  f.z.p=1;
+  f.sampleTime=1;
+  f.x.p=.5;
+  f.y.p=.55;
+  const wrist={x:.25,y:.5,tips:[{x:.46,y:.49},{x:.48,y:.5},{x:.4,y:.53}]};
+  f.pose={hands:[wrist]};
+  assert.equal(f.closeWrist(1.01),wrist);
+  const [box]=f.wristBarriers(1.01);
+  assert.ok(box.left<f.x.p && box.right>f.x.p);
+  f.x.p=.76;
+  assert.equal(f.closeWrist(1.01),undefined);
+  f.x.p=.5;
+  assert.equal(f.closeWrist(1.3),undefined);
+});
+
+test("a small hand pointing away does not occupy the full wrist fallback radius",()=>{
+  const f=new Flight(true);
+  f.aspect=1;
+  f.scale=.1;
+  f.z.p=1;
+  f.sampleTime=1;
+  f.x.p=.5;
+  f.y.p=.55;
+  const wrist={x:.36,y:.5};
+  f.pose={hands:[wrist]};
+  assert.equal(f.closeWrist(1.05),wrist);
+  wrist.tips=[{x:.3,y:.48},{x:.3,y:.5},{x:.31,y:.53}];
+  assert.equal(f.closeWrist(1.05),undefined);
+  assert.ok(f.wristBarriers(1.05)[0].right<f.x.p);
+});
+
+test("two cropped bodies cannot share a single observed face",()=>{
+  const m=new Attention(0);
+  const pair=[box(.42),box(.55)].map(p=>({...p,clipped:true}));
+  m.observeBodies(pair,1);
+  m.observePeople([{owner:1,left:.45,right:.52,top:.25,bottom:.36,detected:true}],1.05,null);
+  m.observeBodies(pair,1.1);
+  assert.equal(m.crowd.tracks.length,2);
+  assert.ok(![...m.interests.keys()].some(id=>id.startsWith("personB")));
+});

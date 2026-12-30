@@ -2,7 +2,13 @@
 // These are view coordinates, never metres or evidence about unseen surfaces.
 const clamp=(x,lo,hi)=>Math.max(lo,Math.min(x,hi));
 export const depthOffset=z=>(1/Math.max(.45,z)-1)*185;
-export const rangeFor=(value,plane)=>1/(1+clamp((value-plane)/185,-.28,.42));
+export function rangeFor(value,plane,map) {
+  const shift=(value-plane)/185;
+  // A scene-scaled stream already encodes inverse range. Applying the
+  // single-frame contrast bounds here would flatten distant surfaces.
+  if (map?.world?.sceneRange) return value>0 ? 1/(1+shift) : null;
+  return 1/(1+clamp(shift,-.28,.42));
+}
 
 export function center(box) {
   return {x:(box.left+box.right)/2,y:(box.top+box.bottom)/2};
@@ -151,7 +157,7 @@ export class PairTracker {
 
 // Keep pose evidence authoritative for contact. A standalone face supplies
 // a current gaze target and exclusion region, never a shoulder or silhouette.
-export function supplementHeads(subjects, boxes, width, height, limit=2) {
+export function supplementHeads(subjects, boxes, width, height, limit=2, faces) {
   const result=subjects.slice();
   for (const box of boxes) {
     const x=(box.originX+box.width/2)/width, y=(box.originY+box.height/2)/height;
@@ -170,6 +176,7 @@ export function supplementHeads(subjects, boxes, width, height, limit=2) {
       // A narrow profile may have a nose and mask but no reliable ear pair.
       result[match]={...result[match],head};
     }
+    if (match>=0) faces?.add(match);
   }
   return result;
 }
