@@ -4,6 +4,7 @@ from time import monotonic
 import cv2
 import numpy as np
 
+from .affordances import SurfaceField
 from .revisit import SiteFrame, View
 from .surfaces import SurfaceMap, confirm_footprint
 
@@ -63,7 +64,9 @@ def square_pixels(k, shape, aspect):
 class World:
     """Keep static landmarks only while imagery and depth agree on their location."""
 
-    def __init__(self, revisit=False):
+    def __init__(self, revisit=False, geometric=False):
+        self.geometric = geometric
+        self.field = SurfaceField() if geometric else None
         self.revisit = revisit
         self.reset()
 
@@ -81,6 +84,8 @@ class World:
         self.observation = None
         self.matches = {}
         self.surfaces = SurfaceMap()
+        if self.geometric:
+            self.field.sites.clear()
         self.surface = False
         self.center = self.span = self.cloud = None
         self.residual = None
@@ -157,7 +162,11 @@ class World:
             self.anchor = None
         if not self.trusted:
             self.surfaces.clear()
+            if self.geometric:
+                self.field.sites.clear()
         self.surfaces.add(depth, confidence, k, pose)
+        if self.geometric:
+            self.field.update(depth, confidence, k, pose, gray)
         if self.revisit:
             self.observe_sites()
         self.snapshot()
@@ -219,6 +228,8 @@ class World:
             self.surfaces.advance()
         else:
             self.surfaces.clear()
+            if self.geometric:
+                self.field.sites.clear()
             self.observation = None
             self.matches.clear()
 

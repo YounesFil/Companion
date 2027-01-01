@@ -67,6 +67,8 @@ export class Flight {
     this.textureTime = -Infinity;
     this.side = this.raw = this.span = this.motionSpot = null;
     this.desk = this.candidate = this.contact = null;
+    this.rigid = null;
+    this.rigidHistory=new Map();
     this.deskTime = this.deskStart = this.followUntil = -Infinity;
     this.preference = "auto";
     this.pose = null;
@@ -268,7 +270,7 @@ export class Flight {
     const previous=this.supportMap;
     this.supportMap=depth;
     const p=this.candidate;
-    if (!p?.planted || !previous) return;
+    if (!p?.planted || p.geometric || !previous) return;
     const flow=this.camera.between(previous.reference,depth.reference);
     if (flow) {
       p.transported=true;
@@ -278,8 +280,33 @@ export class Flight {
     if (!depth.patches?.some(q=>q.site && q.site===p.site)) p.site=undefined;
   }
 
+  observeSites(patches,stamp,now) {
+    if (!this.live || stamp<=this.deskTime || stamp>now || now-stamp>deskLease) return;
+    for (const [id,old] of this.rigidHistory) {
+      if (stamp-old.observedAt>deskLease) this.rigidHistory.delete(id);
+    }
+    this.rigid=new Map();
+    for (const p of patches) {
+      if (!p.geometric || !p.site || p.confidence<.6) continue;
+      const old=this.rigidHistory.get(p.site);
+      const continuous=old && stamp-old.observedAt<=deskLease &&
+        Math.abs(p.depth-old.depth)<.12 && Math.hypot((p.x-old.x)*this.aspect,p.y-old.y)<.12;
+      const since=continuous ? old.since : stamp;
+      const site={...p,kind:"desk",id:"surface-"+p.site,since,
+        observedAt:stamp,slope:p.slope*this.aspect,ready:stamp-since>=.34};
+      this.rigid.set(p.site,site);
+      this.rigidHistory.set(p.site,site);
+    }
+    this.deskTime=stamp;
+    this.desk=null;
+    this.candidate=this.rigid.get(this.selected?.site) ?? null;
+    if (this.contact==="desk" && !this.candidate?.ready) this.loseSupport(now,"planeLoss");
+  }
+
   observeDesk(patch, stamp, now) {
     if (!this.live || stamp <= this.deskTime || stamp > now || now-stamp > deskLease) return;
+    this.rigid=null;
+    this.rigidHistory.clear();
     const previous = this.candidate;
     const supportValid = !patch?.revalidated || (previous?.planted &&
       stamp-previous.observedAt<=(patch.localFit ? 1.2 : .35) && previous.x===patch.x && previous.y===patch.y);
@@ -417,7 +444,13 @@ export class Flight {
       candidates.push({...p,x,y,id:"shoulder-"+this.side,since:this.stableFrom,
         confidence:this.raw.confidence});
     }
-    if (this.preference!=="shoulder" && this.desk) {
+    if (this.preference!=="shoulder" && this.rigid) {
+      const blocked=this.space.barriers(t,this.projectedSize,this.aspect);
+      for (const p of this.rigid.values()) {
+        if (p.ready && !blocked.some(b=>p.x>b.left && p.x<b.right && p.y>b.top && p.y<b.bottom))
+          candidates.push(p);
+      }
+    } else if (this.preference!=="shoulder" && this.desk) {
       candidates.push({...this.desk,id:"desk",since:this.deskStart});
     }
     if (this.preference==="auto") {
@@ -429,7 +462,9 @@ export class Flight {
         candidates.push(q);
       }
     }
-    return this.supports.select(candidates,this,t);
+    const selected=this.supports.select(candidates,this,t);
+    if (this.rigid) this.desk=this.candidate=selected?.geometric ? selected : null;
+    return selected;
   }
 
   estimate(point,t,lead=0) {
@@ -577,6 +612,7 @@ export class Flight {
       }
     }
     if (now-this.deskTime > deskLease) {
+      this.rigid=null;
       this.desk = this.candidate = null;
       if (this.contact === "desk") this.loseSupport(now,"expired");
     }
@@ -608,7 +644,10 @@ export class Flight {
         const step=this.camera.between(this.contactFrame,this.camera.last);
         const x=this.x.p+(step?.x ?? 0),y=this.y.p+(step?.y ?? 0);
         const linked=shift && patch.site && patch.site===old.site && this.deskTime===view.stamp;
-        const gain=linked ? 1-Math.exp(-dt/deskLease) : 0;
+        // For a reconstructed point, correct accumulated camera flow over
+        // the measurement interval instead of the longer expiry period.
+        const interval=patch.geometric ? Math.max(dt,t-this.deskTime) : deskLease;
+        const gain=linked && dt>0 ? 1-Math.exp(-dt/interval) : 0;
         patch=this.selected={...patch,x:x+gain*(patch.x-x),
           y:y+gain*(patch.y-y)};
       }
@@ -793,7 +832,8 @@ export class Flight {
       const dx = Math.abs(this.x.p - x);
       // An airborne approach can outlive the proposal that started it.
       // Require a recent sample at the feet before committing weight.
-      const fresh=patch?.kind!=="desk" || now-this.deskTime<.28;
+      const fresh=patch?.kind!=="desk" ||
+        (now-this.deskTime<.28 && (!patch.geometric || patch.confirmed));
       if (settled && fresh && clearPath(start,patch,boxes) && dx < .018 && Math.abs(this.y.p-patch.y) < .019 &&
           Math.abs(this.z.p-z) < .03 && Math.abs(this.y.v) < .2) {
         x=patch.x;

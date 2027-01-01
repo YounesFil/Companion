@@ -96,8 +96,8 @@ class Replay(Handler):
 
 
 @contextmanager
-def server(port, old, gpu, shared=None, world=False, hybrid=False, scene_depth=False, revisit=False):
-    hybrid = hybrid or scene_depth or revisit
+def server(port, old, gpu, shared=None, world=False, hybrid=False, scene_depth=False, revisit=False, surfaces=False):
+    hybrid = hybrid or scene_depth or revisit or surfaces
     if not port:
         CACHE.mkdir(exist_ok=True)
     for source in CLIPS.values():
@@ -114,9 +114,11 @@ def server(port, old, gpu, shared=None, world=False, hybrid=False, scene_depth=F
                 host.models[key] = factory
                 host.slots[key] = threading.Lock()
         if world or hybrid:
-            from companion.spatial import WorldStream, HybridStream, SceneStream, RevisitStream
+            from companion.spatial import WorldStream, HybridStream, SceneStream, RevisitStream, SurfaceStream
             stream = HybridStream if hybrid else WorldStream
-            if revisit:
+            if surfaces:
+                stream = SurfaceStream
+            elif revisit:
                 stream = RevisitStream
             elif scene_depth:
                 stream = SceneStream

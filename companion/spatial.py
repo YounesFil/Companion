@@ -14,11 +14,12 @@ from .world import World, square_pixels
 class Spatial(Temporal):
     transport = False
     revisit = False
+    geometric = False
     geometry_width = 294
 
     def init_depth(self):
         self.geometry = Geometry(width=self.geometry_width)
-        self.world = World(revisit=self.revisit)
+        self.world = World(revisit=self.revisit, geometric=self.geometric)
 
     def reset(self):
         self.geometry.reset()
@@ -126,7 +127,8 @@ class WorldStream(Stream):
         with self.lock:
             scene = self.model.world
             return dict(scene.overview(), hybrid=self.model.transport, keyframe=scene.keyframe,
-                        sceneRange=self.model.metric)
+                        sceneRange=self.model.metric, geometric=self.model.geometric,
+                        observed=scene.trusted and bool(scene.surfaces.frames))
 
 
 class HybridStream(WorldStream):
@@ -162,3 +164,11 @@ class RevisitHybrid(Hybrid):
 
 class RevisitStream(HybridStream):
     factory = RevisitHybrid
+
+
+class SurfaceHybrid(Hybrid):
+    geometric = True
+
+
+class SurfaceStream(HybridStream):
+    factory = SurfaceHybrid

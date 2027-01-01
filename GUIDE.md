@@ -342,3 +342,7 @@ The server checks the hash again at initialization. The interface still reports 
 ### Optional surface re-identification
 
 With the [hybrid setup](#spatial-preview), run `..\.venv\Scripts\python.exe -B -m diagnostics.workbench --revisit --port 8769 --open`. Use this mode separately from `--scene-depth`. It uses the standard hybrid depth model and OpenCV on the geometry worker. No additional weights are required. A short history allows a fresh candidate to recover the identifier of a previously observed site. Contact still requires current evidence. See the [recovery benchmark](docs/revisit.md) for the limits of the experiment.
+
+### Experimental geometric landing sites
+
+With the [hybrid setup](#spatial-preview), run `..\.venv\Scripts\python.exe -B -m diagnostics.workbench --surfaces --port 8770 --open`. Use this flag on its own. Start the camera and leave selection on automatic. The geometry worker searches for multiple visible footholds using the existing weights. Contact can still break during camera motion and clutter can look flat. See the [landing benchmark](docs/affordances.md).

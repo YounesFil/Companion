@@ -4,7 +4,7 @@ import {plane as referencePlane,depthAt,registerDepth} from "./spatial.js";
 import {reconstruct,palmSurface} from "./affordance.js";
 import {decodeLayer, transport, depthOrder} from "./layers.js";
 import {foreground} from "./space.js";
-import {change, localMotion, selectPatch, matte, visibleDepth, suggestion} from "./room.js";
+import {change, localMotion, selectPatch, clearFootprint, matte, visibleDepth, suggestion} from "./room.js";
 
 const clock = () => performance.now() / 1000;
 
@@ -470,9 +470,20 @@ export class Senses {
         space.update(foreground(this.depth,person,hands,head,plane),stamp,this.aspect);
         this.attention.observeScene(space,info.world,stamp,[],null,head);
         this.flight.registerSupport(this.depth);
-        const desk=selectPatch(info.patches,this.flight.candidate,person,hands,this.depth);
-        this.flight.observeDesk(desk,stamp,now);
-        this.preview(this.depth,desk);
+        if (info.world?.geometric) {
+          const clear=info.patches.filter(p=>clearFootprint(p,person,hands));
+          // A missing pose cannot refresh a site. A measured obstruction
+          // must invalidate it immediately, even during a pose outage.
+          if (info.world.observed || !this.flight.rigid ||
+              [...this.flight.rigid.values()].some(p=>!clearFootprint(p,person,hands))) {
+            this.flight.observeSites(clear,stamp,now);
+          }
+          this.preview(this.depth,this.flight.candidate);
+        } else {
+          const desk=selectPatch(info.patches,this.flight.candidate,person,hands,this.depth);
+          this.flight.observeDesk(desk,stamp,now);
+          this.preview(this.depth,desk);
+        }
         const label=info.world ? (info.world.hybrid ? "Hybrid · " : "StreamVGGT · ")+info.world.tracks+" tracks · "+(info.world.trusted ? info.world.mode : "pose uncertain")+" · " :
           temporal ? prompt ? "SAM + VDA · " : "VDA · " : "";
         this.report(route,label+Math.round((now-stamp)*1000)+" ms");

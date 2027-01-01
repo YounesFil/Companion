@@ -238,10 +238,15 @@ class Stream:
             try:
                 depth = model.depth(rgb)
                 preview = cv2.resize(rgb, depth.shape[::-1], interpolation=cv2.INTER_AREA)
-                patches = desk_candidates(depth, preview)
-                if hasattr(model, "world") and model.world.gray is not None:
-                    patches = model.world.rank(patches, transport=model.transport,
-                                               occupied=occupied, measured=depth)
+                world = getattr(model, "world", None)
+                if world is not None and world.geometric:
+                    patches = []
+                    if world.trusted and world.surfaces.frames:
+                        patches = world.field.visible(world.k, world.pose, world.gray.shape, depth)
+                else:
+                    patches = desk_candidates(depth, preview)
+                    if world is not None and world.gray is not None:
+                        patches = world.rank(patches, transport=model.transport, occupied=occupied, measured=depth)
                 if box is None:
                     model.reset_target()
                     self.previous = None

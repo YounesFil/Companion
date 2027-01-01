@@ -19,10 +19,16 @@ def main():
     mode.add_argument("--scene-depth", action="store_true")
     parser.add_argument("--grid", action="store_true", help="Collect registered depth samples for offline scoring")
     mode.add_argument("--revisit", action="store_true", help="Enable short-lived surface re-identification")
+    mode.add_argument("--surfaces", action="store_true", help="Evaluate the geometric surface detector")
+    parser.add_argument("--contacts", action="store_true", help="Log support proposals and landing state")
     args = parser.parse_args()
     grid = "&grid=1" if args.grid else ""
     if not 1 <= args.seconds <= 30:
         parser.error("Use 1 to 30 seconds")
+    if args.contacts:
+        if args.grid:
+            parser.error("Select one data layout per run")
+        grid = "&contacts=1"
     args.videos = [path.resolve(strict=True) for path in args.videos]
     args.output.mkdir(parents=True, exist_ok=False)
     versions = [("current", WEB)]
@@ -37,7 +43,8 @@ def main():
         cap.release()
         CLIPS[f"source-{index}"] = path
     cv2.setNumThreads(1)
-    with server(0, False, False, hybrid=True, scene_depth=args.scene_depth, revisit=args.revisit) as host:
+    with server(0, False, False, hybrid=True, scene_depth=args.scene_depth, revisit=args.revisit,
+                surfaces=args.surfaces) as host:
         host.profile = True
         ready = host.prepare()
         print(ready, flush=True)

@@ -119,12 +119,24 @@ export class Supports {
   // Each physical adapter supplies a feasible patch. Selection uses the
   // same utility for all patches and has no gesture-to-action table.
   select(candidates,flight,t) {
+    // A newly sampled foothold may belong to the same physical support.
+    // Keep the approach while it is feasible. Other kinds of support can
+    // still compete in flight. Blocked points are absent from candidates.
+    if (flight.selected?.geometric && (!flight.landed || !flight.learned)) {
+      const occupied=candidates.find(p=>p.id===flight.selected.id);
+      if (occupied && flight.landed) {
+        this.chosen=this.proposal=occupied.id;
+        this.start=t;
+        return occupied;
+      }
+      if (occupied) candidates=candidates.filter(p=>!p.geometric || p===occupied);
+    }
     const {energy,curiosity,trust,rest}=flight.drives;
     const aspect=flight.aspect;
     const scores=candidates.map(p=>{
       const distance=Math.hypot((p.x-flight.x.p)*aspect,p.y-flight.y.p);
       const occupied=p.id===this.chosen;
-      const novelty=this.visited.has(p.id) ? 0 : 1-clamp((t-p.since)/9);
+      const novelty=p.geometric || this.visited.has(p.id) ? 0 : 1-clamp((t-p.since)/9);
       const quality=p.confidence ?? .82;
       const social=p.wrist ? trust : 0;
       const score=.32*this.expectation(p.id,t)+.55*quality+.18*energy-.16*distance-.22*(p.speed || 0)+

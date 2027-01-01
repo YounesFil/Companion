@@ -513,6 +513,7 @@ def main():
     backend = parser.add_mutually_exclusive_group()
     backend.add_argument("--world", action="store_true")
     backend.add_argument("--hybrid", action="store_true")
+    backend.add_argument("--surfaces", action="store_true", help="Use geometric landing sites in hybrid mode")
     backend.add_argument("--revisit", action="store_true", help="Hybrid with short-lived surface re-identification")
     backend.add_argument("--scene-depth", action="store_true", help="Hybrid with a fixed depth scale per view")
     args = parser.parse_args()
@@ -528,15 +529,17 @@ def main():
                     webbrowser.open(url)
                     return
         raise
-    if args.temporal or args.world or args.hybrid or args.scene_depth or args.revisit:
+    if args.temporal or args.world or args.hybrid or args.scene_depth or args.revisit or args.surfaces:
         from companion.temporal import Stream
         from companion.articulation import HandRegressor
         server.models["/articulation"] = HandRegressor
         server.slots["/articulation"] = threading.Lock()
-        if args.world or args.hybrid or args.scene_depth or args.revisit:
-            from companion.spatial import WorldStream, HybridStream, SceneStream, RevisitStream
+        if args.world or args.hybrid or args.scene_depth or args.revisit or args.surfaces:
+            from companion.spatial import WorldStream, HybridStream, SceneStream, RevisitStream, SurfaceStream
             stream = HybridStream if args.hybrid else WorldStream
-            if args.revisit:
+            if args.surfaces:
+                stream = SurfaceStream
+            elif args.revisit:
                 stream = RevisitStream
             elif args.scene_depth:
                 stream = SceneStream

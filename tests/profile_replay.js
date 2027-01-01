@@ -96,7 +96,7 @@ function profileReplay(lane) {
       for (let i=0;i<events.length;i+=8)
         await post("metrics",{decisions:events.slice(i,i+8)});
       if (audit) {
-        const batch=args.has("grid") ? 1 : 6;
+        const batch=args.has("grid") ? 1 : args.has("contacts") ? 4 : 6;
         for (let i=0;i<audit.rows.length;i+=batch)
           await post("metrics",{frames:audit.rows.slice(i,i+batch)});
       }
@@ -151,6 +151,12 @@ function recordFrame(t) {
       }
       row.push(!!map.world?.sceneRange,grid,r(1000*(t-map.stamp)),motion.z.p);
     }
+  }
+  if (args.has("contacts")) {
+    const chosen=motion.selected;
+    row.push(motion.landed ? motion.contact : null,chosen?.kind ?? null,chosen?.site ?? null,
+      motion.rigid?.size ?? Number(!!motion.candidate),motion.rigid ? [...motion.rigid.values()].filter(p=>p.ready).length : Number(!!motion.desk),
+      motion.supportMap?.patches?.length ?? 0,r(motion.touchTime*1000),motion.lastRelease ?? null);
   }
   audit.rows.push(row);
 }
