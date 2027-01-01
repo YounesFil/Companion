@@ -338,3 +338,7 @@ $env:OMP_NUM_THREADS = '4'
 ```
 
 The server checks the hash again at initialization. The interface still reports Hybrid. Switching back to `--hybrid` selects the original relative model. Stop capture and shut down the previous server before switching.
+
+### Optional surface re-identification
+
+With the [hybrid setup](#spatial-preview), run `..\.venv\Scripts\python.exe -B -m diagnostics.workbench --revisit --port 8769 --open`. Use this mode separately from `--scene-depth`. It uses the standard hybrid depth model and OpenCV on the geometry worker. No additional weights are required. A short history allows a fresh candidate to recover the identifier of a previously observed site. Contact still requires current evidence. See the [recovery benchmark](docs/revisit.md) for the limits of the experiment.

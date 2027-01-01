@@ -13,11 +13,12 @@ from .world import World, square_pixels
 
 class Spatial(Temporal):
     transport = False
+    revisit = False
     geometry_width = 294
 
     def init_depth(self):
         self.geometry = Geometry(width=self.geometry_width)
-        self.world = World()
+        self.world = World(revisit=self.revisit)
 
     def reset(self):
         self.geometry.reset()
@@ -86,8 +87,15 @@ class Hybrid(Spatial):
         # A delayed result must never revive a pin released by the controller.
         for gray in frames:
             scene.advance(gray)
+        if self.world.revision != scene.revision:
+            scene.anchor = None
+            scene.matches.clear()
         if self.world.anchor is None or self.world.serial != scene.serial:
             scene.anchor = None
+        # Only the foreground thread can publish or retire a reference.
+        scene.references = self.world.references
+        scene.revision = self.world.revision
+        scene.next_site = self.world.next_site
         scene.serial = self.world.serial
         self.world = scene
 
@@ -146,3 +154,11 @@ class SceneHybrid(Hybrid):
 
 class SceneStream(HybridStream):
     factory = SceneHybrid
+
+
+class RevisitHybrid(Hybrid):
+    revisit = True
+
+
+class RevisitStream(HybridStream):
+    factory = RevisitHybrid

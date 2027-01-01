@@ -37,7 +37,7 @@ Start on the island and click to guide the glider without opening the camera. To
 
 ## Evaluation
 
-[Depth measurements](docs/geometry.md) compare the estimates used by the browser with synchronized RGB-D observations. [Pedestrian visits](docs/visits.md) compare the controller’s targets with annotated tracks. The [architecture review](docs/architecture.md) describes where the estimates break down.
+[Depth measurements](docs/geometry.md) compare the estimates used by the browser with synchronized RGB-D observations. [Pedestrian visits](docs/visits.md) compare the controller’s targets with annotated tracks. The [surface recovery test](docs/revisit.md) measures whether a location can be recognized after a tracking gap. The [architecture review](docs/architecture.md) describes where the estimates break down.
 
 I use two types of replay. [Browser replay](tests/video_replay.py) feeds video through the application and measures rendering, tracking and contact. [Decision replay](tests/decision_replay.mjs) gives the controller the same recorded model outputs and a fixed random seed to isolate changes in behavior.
 

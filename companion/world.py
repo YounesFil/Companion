@@ -1,7 +1,10 @@
 """Bounded, camera-relative 3D landmarks. Distances have arbitrary scene scale."""
+from time import monotonic
+
 import cv2
 import numpy as np
 
+from .revisit import SiteFrame, View
 from .surfaces import SurfaceMap, confirm_footprint
 
 
@@ -60,7 +63,8 @@ def square_pixels(k, shape, aspect):
 class World:
     """Keep static landmarks only while imagery and depth agree on their location."""
 
-    def __init__(self):
+    def __init__(self, revisit=False):
+        self.revisit = revisit
         self.reset()
 
     def reset(self):
@@ -71,6 +75,11 @@ class World:
         self.mode = "initial"
         self.keyframe = True
         self.serial = 0
+        self.next_site = 0
+        self.references = {}
+        self.revision = 0
+        self.observation = None
+        self.matches = {}
         self.surfaces = SurfaceMap()
         self.surface = False
         self.center = self.span = self.cloud = None
@@ -149,6 +158,8 @@ class World:
         if not self.trusted:
             self.surfaces.clear()
         self.surfaces.add(depth, confidence, k, pose)
+        if self.revisit:
+            self.observe_sites()
         self.snapshot()
         if len(self.uv)<100:
             mask = (confidence >= np.percentile(confidence, 25)).astype(np.uint8)
@@ -208,6 +219,8 @@ class World:
             self.surfaces.advance()
         else:
             self.surfaces.clear()
+            self.observation = None
+            self.matches.clear()
 
     def project_anchor(self):
         h, w = self.gray.shape
@@ -219,11 +232,81 @@ class World:
             return None
         return pos[0]/[w,h]
 
+    def observe_sites(self):
+        """Run descriptor extraction and all pose hypotheses on the keyframe worker."""
+        self.matches.clear()
+        self.observation = None
+        if not self.trusted:
+            return
+        cloud = self.surfaces.frames[-1] @ self.pose[:, :3].T + self.pose[:, 3]
+        view = View.observe(self.gray, self.k, cloud)
+        if view is None:
+            return
+        self.observation = view, self.pose.copy()
+        for serial, (_, frame) in self.references.items():
+            result = frame.retrieve(view)
+            if result is None:
+                continue
+            pixel, expected_z = result
+            point = np.linalg.solve(self.k, np.r_[pixel, 1]) * expected_z
+            xyz = (point - self.pose[:, 3]) @ self.pose[:, :3]
+            self.matches[serial] = xyz, pixel
+
+    def remember(self):
+        if self.observation is None:
+            return
+        view, pose = self.observation
+        center, z = project(self.anchor, view.k, pose)
+        if z[0] <= 0 or np.any(center < 8) or np.any(center >= np.array(view.gray.shape[::-1]) - 8):
+            return
+        point = pose[:, :3] @ self.anchor[0] + pose[:, 3]
+        self.references[self.serial] = (monotonic(), SiteFrame(view, center[0], point))
+        while len(self.references) > 3:
+            del self.references[next(iter(self.references))]
+
+    def recover(self, patches, occupied):
+        if self.observation is None:
+            return None
+        view, _ = self.observation
+        scale = np.array(self.gray.shape[::-1])
+        for serial, (xyz, source) in reversed(self.matches.items()):
+            if serial not in self.references:
+                continue
+            pixel, z = project(xyz[None], self.k, self.pose)
+            if z[0] <= 0 or np.any(pixel < 8) or np.any(pixel >= scale - 8):
+                continue
+            if not self.keyframe:
+                # The worker's match is older than the visible frame. A newly
+                # crossing object must be able to invalidate it immediately.
+                reference = cv2.getRectSubPix(view.gray, (15, 15), tuple(source))
+                current = cv2.getRectSubPix(self.gray, (15, 15), tuple(pixel[0]))
+                if reference.std() < 3 or cv2.matchTemplate(current, reference, cv2.TM_CCOEFF_NORMED)[0, 0] < .78:
+                    continue
+            x, y = pixel[0] / scale
+            for patch in patches:
+                if abs(x-patch["x"]) >= patch["width"]*.24 or abs(y-patch["y"]) >= patch["height"]*.26:
+                    continue
+                if occupied is not None and (abs(x-occupied[0]) > .04 or abs(y-occupied[1]) > .04):
+                    continue
+                # Rebuild in the current map only after an independent plane fit.
+                anchor = self.surfaces.intersect((x, y), self.gray.shape, self.k, self.pose)
+                if anchor is None:
+                    continue
+                observed_z = self.pose[2, :3] @ anchor[0] + self.pose[2, 3]
+                if abs(observed_z / z[0] - 1) < .06:
+                    self.revision += 1
+                    self.matches.pop(serial)
+                    self.anchor, self.serial, self.surface = anchor, serial, True
+                    return dict(patch, x=float(x), y=float(y), site=serial, recovered=True), patch
+        return None
+
     def rank(self, patches, transport=False, occupied=None, measured=None):
         # Reproject the original site. A fresh measured footprint must still
         # contain it. Never create a landing surface from stored geometry.
         h,w = self.gray.shape
         scale = np.array([w,h])
+        now = monotonic()
+        self.references = {key: pair for key, pair in self.references.items() if now - pair[0] < 6}
         if not self.trusted:
             self.anchor = None
             return patches
@@ -259,8 +342,12 @@ class World:
         if (patches or preferred is not None) and np.count_nonzero(self.age>=3)>=12:
             if transport and occupied is not None and preferred is None:
                 return patches
+            if transport and self.matches and patches and (occupied is None or any(preferred is p for p in patches)):
+                match = self.recover([preferred] if preferred is not None else patches, occupied)
+                if match is not None:
+                    site, original = match
+                    return [site] + [p for p in patches if p is not original]
             p = preferred or patches[0]
-            self.serial += 1
             x, y = (x0, y0) if preferred is not None else (p["x"], p["y"])
             uv = np.array([[x,y]])*scale
             if np.any(uv<0) or np.any(np.rint(uv)>=scale):
@@ -269,6 +356,10 @@ class World:
             if self.anchor is None:
                 return patches
             self.surface = True
+            self.revision += 1
+            self.next_site += 1
+            self.serial = self.next_site
             if transport:
+                self.remember()
                 return [dict(p,x=x,y=y,site=self.serial)]+[q for q in patches if q is not p]
         return patches

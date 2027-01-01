@@ -15,8 +15,10 @@ def main():
     parser.add_argument("--current-first", action="store_true", help="Reverse the alternating run order")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seconds", type=float, default=15.5)
-    parser.add_argument("--scene-depth", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--scene-depth", action="store_true")
     parser.add_argument("--grid", action="store_true", help="Collect registered depth samples for offline scoring")
+    mode.add_argument("--revisit", action="store_true", help="Enable short-lived surface re-identification")
     args = parser.parse_args()
     grid = "&grid=1" if args.grid else ""
     if not 1 <= args.seconds <= 30:
@@ -35,7 +37,7 @@ def main():
         cap.release()
         CLIPS[f"source-{index}"] = path
     cv2.setNumThreads(1)
-    with server(0, False, False, hybrid=True, scene_depth=args.scene_depth) as host:
+    with server(0, False, False, hybrid=True, scene_depth=args.scene_depth, revisit=args.revisit) as host:
         host.profile = True
         ready = host.prepare()
         print(ready, flush=True)

@@ -96,8 +96,8 @@ class Replay(Handler):
 
 
 @contextmanager
-def server(port, old, gpu, shared=None, world=False, hybrid=False, scene_depth=False):
-    hybrid = hybrid or scene_depth
+def server(port, old, gpu, shared=None, world=False, hybrid=False, scene_depth=False, revisit=False):
+    hybrid = hybrid or scene_depth or revisit
     if not port:
         CACHE.mkdir(exist_ok=True)
     for source in CLIPS.values():
@@ -114,8 +114,13 @@ def server(port, old, gpu, shared=None, world=False, hybrid=False, scene_depth=F
                 host.models[key] = factory
                 host.slots[key] = threading.Lock()
         if world or hybrid:
-            from companion.spatial import WorldStream, HybridStream, SceneStream
-            host.models["/temporal"] = SceneStream if scene_depth else HybridStream if hybrid else WorldStream
+            from companion.spatial import WorldStream, HybridStream, SceneStream, RevisitStream
+            stream = HybridStream if hybrid else WorldStream
+            if revisit:
+                stream = RevisitStream
+            elif scene_depth:
+                stream = SceneStream
+            host.models["/temporal"] = stream
         if shared is not None:
             host.inference = shared.inference
             host.slots = shared.slots

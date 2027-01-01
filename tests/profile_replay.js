@@ -25,6 +25,7 @@ function profileReplay(lane) {
     events.push([Math.round(performance.now()-began*1000),stage,id??null,reason??null]);
   }
   let firstDepth, lastMap, modelArrivals = 0;
+  let proposals=0, pins=0, recovered=0, trusted=0;
   function record(name, value) {
     if (!done && Number.isFinite(value)) {
       if (!timings.has(name)) timings.set(name, []);
@@ -80,6 +81,10 @@ function profileReplay(lane) {
         if (lastMap!==senses.depth) {
           record("firstUse",1000*(display-senses.depth.stamp));
           lastMap=senses.depth;
+          if (lastMap.world?.trusted) trusted++;
+          if (lastMap.patches?.length) proposals++;
+          if (lastMap.patches?.some(p=>p.site)) pins++;
+          if (lastMap.patches?.some(p=>p.recovered)) recovered++;
         }
         firstDepth ??= t-began;
         record("age",1000*(display-senses.depth.stamp));
@@ -98,7 +103,7 @@ function profileReplay(lane) {
       await post("metrics",this.report());
     },
     report() {
-      const summary = {personVisits:visits.count,modelArrivals,onTime:ages.filter(age=>age<=100).length};
+      const summary = {proposals,pins,recovered,trusted,personVisits:visits.count,modelArrivals,onTime:ages.filter(age=>age<=100).length};
       if (firstDepth != null) summary.firstDepth = +firstDepth.toFixed(3);
       for (const key of ["fps","elapsed","pose95","frame95","samples","poses","profiles","bands","planted",
         "depth","tracked","modelTrips","errors","inside","twoFaces"]) summary[key]=stats[key]||0;
