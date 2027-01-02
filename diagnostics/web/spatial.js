@@ -83,6 +83,50 @@ function translation(reference,current,rx,ry) {
   return {dx,dy,x:(dx+(refine?fx:0))/160,y:(dy+(refine?fy:0))/90};
 }
 
+// A nearby tabletop can move differently from the background. Match the
+// original footprint directly, without accumulating per-frame tracking error.
+function matchFoot(a,b,x,y,dx,dy) {
+  if (x<5 || x>=155 || y<4 || y>=86) return null;
+  let best=Infinity,second=Infinity,u=0,v=0;
+  const origin=4*(160*y+x)+1;
+  const costs=[];
+  for (let j=dy-4;j<=dy+4;j++) for (let i=dx-5;i<=dx+5;i++) {
+    if (x+i<5 || x+i>=155 || y+j<4 || y+j>=86) continue;
+    const offset=4*(160*j+i);
+    let sum=0,squares=0;
+    for (let r=-3;r<=3;r++) for (let c=-4;c<=4;c++) {
+      const k=origin+4*(160*r+c);
+      const d=a[k]-b[k+offset];
+      sum+=d;
+      squares+=d*d;
+    }
+    const cost=squares-sum*sum/63;
+    costs.push({i,j,cost});
+    if (cost<best) { best=cost; u=i; v=j; }
+  }
+  if (best>63*12*12 || Math.abs(u-dx)===5 || Math.abs(v-dy)===4) return null;
+  for (const q of costs) {
+    if (Math.hypot(q.i-u,q.j-v)>=2) second=Math.min(second,q.cost);
+  }
+  if (second<best*1.5+63*9) return null;
+  const refine=(i,j)=>{
+    const left=costs.find(q=>q.i===u-i && q.j===v-j)?.cost;
+    const right=costs.find(q=>q.i===u+i && q.j===v+j)?.cost;
+    return .5*(left-right)/(left+right-2*best) || 0;
+  };
+  return {u,v,x:u+refine(1,0),y:v+refine(0,1)};
+}
+
+export function footprintShift(a,b,p,global) {
+  if (!a || !b || a===b) return null;
+  const x=Math.floor(p.x*160),y=Math.floor(p.y*90);
+  const f=matchFoot(a,b,x,y,global?.dx ?? 0,global?.dy ?? 0);
+  if (!f) return null;
+  const back=matchFoot(b,a,x+f.u,y+f.v,-f.u,-f.v);
+  if (!back || Math.hypot(f.x+back.x,f.y+back.y)>.85) return null;
+  return {x:f.x/160,y:f.y/90};
+}
+
 // The same frame object travels with each asynchronous depth request.
 // Weak keys let the browser release thumbnails as soon as their jobs finish.
 export class CameraPath {

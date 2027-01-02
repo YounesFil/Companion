@@ -84,6 +84,7 @@ class World:
         self.observation = None
         self.matches = {}
         self.surfaces = SurfaceMap()
+        self.suspended = None
         if self.geometric:
             self.field.sites.clear()
         self.surface = False
@@ -163,7 +164,10 @@ class World:
         if not self.trusted:
             self.surfaces.clear()
             if self.geometric:
+                self.suspended = None
                 self.field.sites.clear()
+        elif self.suspended is not None:
+            self.restore_sites(gray)
         self.surfaces.add(depth, confidence, k, pose)
         if self.geometric:
             self.field.update(depth, confidence, k, pose, gray)
@@ -207,10 +211,20 @@ class World:
             bounds = np.percentile(points,[4,96],axis=0)
             self.span = max(.001,float((bounds[1]-bounds[0]).max()))
 
+    def restore_sites(self, gray):
+        """Recheck the last trusted image against a newly localized view."""
+        source, pixels, sites = self.suspended
+        self.suspended = None
+        observed, valid = follow(source, gray, pixels)
+        predicted, z = project(np.stack([s.point for s in sites]), self.k, self.pose)
+        valid &= (z > 0) & (np.linalg.norm(observed-predicted, axis=1) < 2.2)
+        self.field.sites = [s for s, ok in zip(sites, valid) if ok]
+
     def advance(self, gray):
         """Track existing 3D landmarks between neural keyframes without adding depth."""
         if self.gray is None or self.gray.shape != gray.shape:
             raise ValueError("Missing geometry keyframe")
+        previous_pose = self.pose
         self.keyframe = False
         self.trusted = False
         self.validation = None
@@ -223,13 +237,26 @@ class World:
             self.age = self.age[keep]+1
         if len(self.uv)<12 or not self.trusted:
             self.anchor = None
-        self.gray = gray
-        if self.trusted:
+        if self.geometric:
+            # Count missing observations against the same lifetime as good
+            # ones. A suspended site cannot be selected or refresh a lease.
+            self.surfaces.advance()
+            if not self.surfaces.frames:
+                self.suspended = None
+                self.field.sites.clear()
+            elif not self.trusted and self.field.sites:
+                sites = self.field.sites
+                pixels, _ = project(np.stack([s.point for s in sites]), self.k, previous_pose)
+                self.suspended = self.gray, np.float32(pixels), sites
+                self.field.sites = []
+            elif self.trusted and self.suspended is not None:
+                self.restore_sites(gray)
+        elif self.trusted:
             self.surfaces.advance()
         else:
             self.surfaces.clear()
-            if self.geometric:
-                self.field.sites.clear()
+        self.gray = gray
+        if not self.trusted:
             self.observation = None
             self.matches.clear()
 

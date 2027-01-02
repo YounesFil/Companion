@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from .room import normalize_inverse
+from .surfaces import confirm_footprint
 
 ROOT = Path(__file__).resolve().parents[2] / ".venv/temporal"
 CHECKPOINTS = {
@@ -243,6 +244,15 @@ class Stream:
                     patches = []
                     if world.trusted and world.surfaces.frames:
                         patches = world.field.visible(world.k, world.pose, world.gray.shape, depth)
+                        for patch in patches:
+                            patch["loadable"] = confirm_footprint(
+                                depth, patch["x"], patch["y"], patch["depth"]) is not None
+                    elif occupied is not None:
+                        # Current local evidence may bridge a pose outage.
+                        # It cannot create a map point or confirm a touchdown.
+                        local = confirm_footprint(depth, *occupied)
+                        if local is not None:
+                            patches = [local]
                 else:
                     patches = desk_candidates(depth, preview)
                     if world is not None and world.gray is not None:

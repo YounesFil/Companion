@@ -13,7 +13,7 @@ class Site:
     confirmed: bool
 
 
-def planes(depth, confidence, k, gray=None):
+def planes(depth, confidence, k, gray=None, anchors=()):
     """Fit a grid of local planes and test room for the feet and body.
 
     Lengths are relative to optical depth. The footprint scales with the
@@ -24,6 +24,13 @@ def planes(depth, confidence, k, gray=None):
         return []
     y, x = np.mgrid[round(.36*h):round(.91*h):4, round(.1*w):round(.9*w):6]
     x, y = x.ravel(), y.ravel()
+    # A regular grid drifts across a stationary object under camera motion.
+    # Refit the footprint at the projected support as well as the search grid.
+    if len(anchors):
+        pixels = np.rint(anchors).astype(int)
+        u, v = pixels.T
+        inside = (u >= .1*w) & (u < .9*w) & (v >= .36*h) & (v < .91*h)
+        x, y = np.r_[x, u[inside]], np.r_[y, v[inside]]
     rx, ry = max(5, round(.052*h)), max(3, round(.022*h))
     du, dv = np.meshgrid(np.linspace(-rx, rx, 7).round(), np.linspace(-ry, ry, 5).round())
     du, dv = du.ravel().astype(int), dv.ravel().astype(int)
@@ -66,8 +73,9 @@ def planes(depth, confidence, k, gray=None):
     # Prefer a less cluttered footprint when geometric fits are comparable.
     if gray is not None:
         texture = gray[v, u].astype(float).reshape(len(x), 5, 7)
-        edges = np.abs(np.diff(texture, axis=2)) > 20
-        score -= .45 * edges.mean(axis=(1, 2))
+        horizontal = np.abs(np.diff(texture, axis=2)) > 20
+        vertical = np.abs(np.diff(texture, axis=1)) > 20
+        score -= .45 * np.maximum(horizontal.mean(axis=(1, 2)), vertical.mean(axis=(1, 2)))
     points = (np.column_stack((x, y, np.ones_like(x))) @ np.linalg.inv(k).T) * distance[:, None]
     return [(points[i], normal[i], float(score[i])) for i in np.argsort(-score) if valid[i]]
 
@@ -80,11 +88,16 @@ class SurfaceField:
         self.serial = 0
 
     def update(self, depth, confidence, k, pose, gray=None):
-        candidates = planes(depth, confidence, k, gray)
+        rotation, translation = pose[:, :3], pose[:, 3]
+        anchors = []
+        for site in self.sites:
+            q = k @ (rotation @ site.point + translation)
+            if q[2] > 0:
+                anchors.append(q[:2]/q[2])
+        candidates = planes(depth, confidence, k, gray, anchors)
         if not candidates:
             self.sites = []
             return
-        rotation, translation = pose[:, :3], pose[:, 3]
         xyz = np.stack([p for p, _, _ in candidates])
         normals = np.stack([n for _, n, _ in candidates])
         available = np.ones(len(xyz), bool)

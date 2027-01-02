@@ -474,7 +474,7 @@ export class Senses {
           const clear=info.patches.filter(p=>clearFootprint(p,person,hands));
           // A missing pose cannot refresh a site. A measured obstruction
           // must invalidate it immediately, even during a pose outage.
-          if (info.world.observed || !this.flight.rigid ||
+          if (clear.some(p=>p.continuation) || info.world.observed || !this.flight.rigid ||
               [...this.flight.rigid.values()].some(p=>!clearFootprint(p,person,hands))) {
             this.flight.observeSites(clear,stamp,now);
           }

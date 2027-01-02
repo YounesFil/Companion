@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -78,6 +79,35 @@ class PlaneTests(unittest.TestCase):
         world.field.update(self.table, self.confidence, self.k, self.pose)
         self.assertTrue(old.keys().isdisjoint(p.identifier for p in world.field.sites))
 
+    def test_pose_loss_suspends_sites_until_flow_and_projection_agree(self):
+        gray = np.random.default_rng(3).integers(256, size=self.table.shape, dtype=np.uint8)
+        world = World(geometric=True)
+        world.update(gray, self.table, self.confidence, self.pose, self.k)
+        keys = [s.identifier for s in world.field.sites]
+        self.assertTrue(keys)
+        with patch.object(world, "localize", return_value=("network", self.pose)):
+            world.advance(gray)
+        self.assertFalse(world.field.sites)
+        self.assertIsNotNone(world.suspended)
+        world.advance(gray)
+        self.assertTrue(world.trusted)
+        self.assertEqual(keys, [s.identifier for s in world.field.sites])
+        with patch.object(world, "localize", return_value=("network", self.pose)):
+            world.advance(gray)
+        world.pose = self.pose.copy()
+        world.pose[0, 3] = 1
+        world.restore_sites(gray)
+        self.assertFalse(world.field.sites)
+        self.assertIsNone(world.suspended)
+
+    def test_suspension_expires_on_missing_observations(self):
+        world = World(geometric=True)
+        world.update(self.measurement, self.table, self.confidence, self.pose, self.k)
+        for _ in range(7):
+            world.advance(self.measurement)
+        self.assertIsNone(world.suspended)
+        self.assertFalse(world.field.sites)
+
 
 class ContactTests(unittest.TestCase):
     def test_independent_support_and_disjoint_locations(self):
@@ -106,3 +136,15 @@ class ContactTests(unittest.TestCase):
         result = score(released, [z]*21, [camera]*21)
         self.assertEqual(result["events"][0]["release"], "planeLoss")
         self.assertEqual(result["sustained_runs"], 1)
+        # A target can lie on a different surface from the flying body.
+        selected = [r+[[0, 0]] for r in released]
+        result = score(selected, [z]*21, [camera]*21)
+        self.assertEqual(result["unknown_targets"], 21)
+        self.assertEqual(result["supported_targets"], 0)
+        self.assertTrue(result["events"][0]["onset_supported"])
+        self.assertEqual(result["events"][0]["release"], "planeLoss")
+        selected[0][11] = "company"
+        selected[1][20] = selected[1][8:10]
+        result = score(selected, [z]*21, [camera]*21)
+        self.assertEqual(result["concurrent_targets"], 1)
+        self.assertEqual(result["near_without_pursuit"], 1)

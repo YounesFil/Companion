@@ -60,9 +60,9 @@ def score(rows, depths, poses):
     releases = {}
     previous = None
     for row in rows:
-        if len(row) not in (19, 20):
+        if len(row) not in (19, 20, 21):
             raise ValueError("Use visit_bench --contacts")
-        if len(row) == 20 and previous and previous[12] == "desk" and row[12] != "desk":
+        if len(row) >= 20 and previous and previous[12] == "desk" and row[12] != "desk":
             releases[previous[18]] = row[19]
         previous = row
         frames[round(row[1] * .03)] = row
@@ -76,8 +76,18 @@ def score(rows, depths, poses):
             segment = list(group)
             spans.append(segment[-1][1] - segment[0][1])
     events = []
+    targets = []
+    concurrent = near = 0
     prior = None
     for i, row in sorted(frames.items()):
+        if len(row) == 21 and row[20] is not None:
+            x, y = row[20]
+            targets.append(support(depths[i], poses[i], x/10000, y/10000))
+            if row[11] is not None:
+                concurrent += 1
+            elif abs(row[8]-x) < 180 and abs(row[9]-y) < 190:
+                # Screen proximity alone omits range, speed and clearance.
+                near += 1
         if row[12] != "desk":
             prior = None
             continue
@@ -92,6 +102,8 @@ def score(rows, depths, poses):
         start, end = event[0][0], event[-1][0]
         item = dict(start=round(start/30, 2), span=round((end-start)/30, 2), frames=len(event),
                     supported=len(samples), unknown=sum(p is None for _, _, p in event))
+        item["onset_supported"] = isinstance(event[0][2], np.ndarray)
+        item["end_supported"] = isinstance(event[-1][2], np.ndarray)
         if event[0][1][18] in releases:
             item["release"] = releases[event[0][1][18]]
         if samples:
@@ -106,6 +118,9 @@ def score(rows, depths, poses):
     return dict(frames=len(frames), candidates=sum(row[15] > 0 for row in frames.values()),
                 site_runs=len(spans), sustained_runs=sum(span >= 500 for span in spans),
                 selected=sum(row[13] == "desk" for row in frames.values()),
+                targets=len(targets), supported_targets=sum(isinstance(p, np.ndarray) for p in targets),
+                concurrent_targets=concurrent, near_without_pursuit=near,
+                unknown_targets=sum(p is None for p in targets),
                 contacts=sum(len(event) for event in events), holds=holds, locations=len(sites), events=details)
 
 

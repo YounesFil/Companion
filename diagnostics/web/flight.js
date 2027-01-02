@@ -1,4 +1,4 @@
-import {advanceFlight,bodyHeight,CameraPath,fixation,plane,receiverBelow,registerDepth,supportRange} from "./spatial.js";
+import {advanceFlight,bodyHeight,CameraPath,fixation,footprintShift,plane,receiverBelow,registerDepth,supportRange} from "./spatial.js";
 import {bodyEstimate} from "./trajectory.js";
 import {predict} from "./tracks.js";
 import {Supports} from "./affordance.js";
@@ -287,12 +287,27 @@ export class Flight {
     }
     this.rigid=new Map();
     for (const p of patches) {
+      if (p.continuation) {
+        const pin=this.selected;
+        if (this.contact==="desk" && pin?.geometric && stamp>=this.touchTime &&
+            now-pin.observedAt<2*deskLease && Math.abs(p.depth-pin.depth)<.055 &&
+            Math.hypot((p.x-this.x.p)*this.aspect,p.y-this.y.p)<.09) {
+          this.rigid.set(pin.site,{...pin,...p,slope:p.slope*this.aspect,confirmed:false});
+        }
+        continue;
+      }
       if (!p.geometric || !p.site || p.confidence<.6) continue;
       const old=this.rigidHistory.get(p.site);
       const continuous=old && stamp-old.observedAt<=deskLease &&
         Math.abs(p.depth-old.depth)<.12 && Math.hypot((p.x-old.x)*this.aspect,p.y-old.y)<.12;
       const since=continuous ? old.since : stamp;
+      // Estimate image velocity at measurement time. Repeated renders of
+      // the same depth result do not supply independent motion evidence.
+      const gap=continuous ? stamp-old.observedAt : 0;
+      const velocity=axis=>gap>0 ?
+        blend(old["v"+axis] ?? 0,(p[axis]-old[axis])/gap,8,gap) : 0;
       const site={...p,kind:"desk",id:"surface-"+p.site,since,
+        vx:velocity("x"),vy:velocity("y"),
         observedAt:stamp,slope:p.slope*this.aspect,ready:stamp-since>=.34};
       this.rigid.set(p.site,site);
       this.rigidHistory.set(p.site,site);
@@ -447,6 +462,8 @@ export class Flight {
     if (this.preference!=="shoulder" && this.rigid) {
       const blocked=this.space.barriers(t,this.projectedSize,this.aspect);
       for (const p of this.rigid.values()) {
+        if (p.continuation && (this.contact!=="desk" || this.selected?.site!==p.site ||
+            t-p.observedAt>=2*deskLease)) continue;
         if (p.ready && !blocked.some(b=>p.x>b.left && p.x<b.right && p.y>b.top && p.y<b.bottom))
           candidates.push(p);
       }
@@ -634,7 +651,10 @@ export class Flight {
     const view=this.depthView;
     if (patch && this.spatial) {
       patch=this.selected={...patch};
-      const shift=view?.shift;
+      let shift=view?.shift;
+      if (patch.geometric && this.deskTime===view?.stamp) {
+        shift=footprintShift(this.supportMap?.reference,this.camera.last,patch,shift) ?? shift;
+      }
       if (shift && patch.kind==="desk" && this.deskTime===view.stamp) {
         patch=this.selected={...patch,x:patch.x+shift.x,y:patch.y+shift.y};
       }
@@ -817,7 +837,19 @@ export class Flight {
       const remaining=Math.hypot((x-this.x.p)*aspect,y-this.y.p);
       const rate=visit ? clamp(2.25/Math.max(.01,remaining),2.25,10) : null;
       if (this.spatial) {
-        advanceFlight(this,{x,y,z},aspect,rate ?? 8,dt,settle);
+        const goal={x,y,z};
+        if (settled && patch.geometric && patch.confirmed) {
+          // Compensate for controller lag only while steering. Keep the
+          // actual endpoint for visibility, collision and contact checks.
+          const speed=Math.hypot(patch.vx*aspect,patch.vy);
+          const lead=Math.min(2/8,bodySize/Math.max(speed,.001));
+          const ahead={x:x+lead*patch.vx,y:y+lead*patch.vy};
+          if (ahead.x>0 && ahead.x<1 && ahead.y>0 && ahead.y<1 && clearPath(start,ahead,boxes)) {
+            goal.x=ahead.x;
+            goal.y=ahead.y;
+          }
+        }
+        advanceFlight(this,goal,aspect,rate ?? 8,dt,settle);
       } else {
         settle(this.x, x, rate ?? 8.4, dt);
         settle(this.y, y, rate ?? 10, dt);
@@ -833,7 +865,7 @@ export class Flight {
       // An airborne approach can outlive the proposal that started it.
       // Require a recent sample at the feet before committing weight.
       const fresh=patch?.kind!=="desk" ||
-        (now-this.deskTime<.28 && (!patch.geometric || patch.confirmed));
+        (now-this.deskTime<.28 && (!patch.geometric || (patch.confirmed && patch.loadable)));
       if (settled && fresh && clearPath(start,patch,boxes) && dx < .018 && Math.abs(this.y.p-patch.y) < .019 &&
           Math.abs(this.z.p-z) < .03 && Math.abs(this.y.v) < .2) {
         x=patch.x;

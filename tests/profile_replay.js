@@ -156,7 +156,8 @@ function recordFrame(t) {
     const chosen=motion.selected;
     row.push(motion.landed ? motion.contact : null,chosen?.kind ?? null,chosen?.site ?? null,
       motion.rigid?.size ?? Number(!!motion.candidate),motion.rigid ? [...motion.rigid.values()].filter(p=>p.ready).length : Number(!!motion.desk),
-      motion.supportMap?.patches?.length ?? 0,r(motion.touchTime*1000),motion.lastRelease ?? null);
+      motion.supportMap?.patches?.length ?? 0,r(motion.touchTime*1000),motion.lastRelease ?? null,
+      chosen?.kind==="desk" ? [r(chosen.x*10000),r(chosen.y*10000)] : null);
   }
   audit.rows.push(row);
 }
